@@ -1,0 +1,126 @@
+"""Run on a disposable Android worker. Only the temporary copy connects to a loopback fixture."""
+import json, re, shutil, subprocess, tempfile, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from xml.etree import ElementTree
+
+root = Path(__file__).resolve().parents[1]
+def machine(i, name, state, automatic=False):
+    return dict(id='m_'+str(i), name=name, state=state, template=dict(id='agent-browser'),
+                autoSuspendAfterSeconds=300, autoSuspendedAt="2026-12-14T00:00:00Z" if automatic else None,
+                spec=dict(vcpus=4, memMiB=8192, persistentDiskGiB=40))
+main = machine(1, 'cloud-main','suspended', True)
+other = machine(2,'dev-02','stopped')
+changes = []
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def reply(self, data, status=200):
+        body=json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        if self.path == '/v1/usage':
+            return self.reply(dict(cost=dict(periodStart='2026-12-01T00:00:00Z',
+                    ratedUntil='2026-12-14T10:00:00Z', costUSD=2.48, allowanceUSD=12,
+                    creditRemainingUSD=9.52, overageUSD=0, vcpuUSD=1.12, memUSD=1.283,
+                    storageUSD=.072, egressUSD=.005)))
+        if self.path == '/v1/me':
+            return self.reply(dict(name='云端用户', login='demo', email='demo@example.com',
+                    org=dict(name='个人空间',tier='pro'), alwaysOnAllowed=True))
+        if '?' in self.path:
+            if 'cursor=' in self.path: return self.reply(dict(machines=[main],nextCursor=None))
+            return self.reply(dict(machines=[other],nextCursor='next'))
+        self.reply(main if self.path.endswith('m_1') else other)
+    def do_POST(self):
+        body=json.loads(self.rfile.read(int(self.headers.get('Content-Length',0))) or b'{}')
+        if self.path.endswith('/device'):
+            return self.reply(dict(deviceCode='test',userCode='TEST',interval=2,verificationUri='https://auth.instabox.sh'))
+        if self.path.endswith('/token'):
+            return self.reply(dict(accessToken='fixture',refreshToken='fixture'))
+        assert self.headers.get('Idempotency-Key')
+        box=main if '/m_1' in self.path else other
+        action=self.path.split('/')[-1]
+        if self.command=='PATCH':
+            assert body=={'autoSuspendAfterSeconds':360}
+            box.update(body)
+            action='idle'
+        else:
+            assert action in ('wake','suspend','resume','start')
+            box.update(state='suspended' if action=='suspend' else 'running',autoSuspendedAt=None)
+        changes.append((box['name'],action))
+        self.reply({})
+    do_PATCH=do_POST
+
+def adb(*args):
+    return subprocess.check_output(['adb',*map(str,args)],timeout=30)
+def screen():
+    adb('shell','uiautomator','dump','/sdcard/screen.xml')
+    return ElementTree.fromstring(adb('exec-out','cat','/sdcard/screen.xml'))
+def find(title, tap=True):
+    for _ in range(4):
+        ui=screen()
+        for item in ui.iter('node'):
+            if item.get('text','').strip()==title:
+                if tap:
+                    x,y,X,Y=map(int,re.findall(r'\d+',item.get('bounds')))
+                    adb('shell','input','tap',(x+X)//2,(y+Y)//2)
+                    time.sleep(.45)
+                return
+    raise AssertionError((title,[i.get('text') for i in ui.iter('node') if i.get('text')]))
+server=ThreadingHTTPServer(('127.0.0.1',0),Fixture)
+port=server.server_port
+threading.Thread(target=server.serve_forever,daemon=True).start()
+with tempfile.TemporaryDirectory() as tmp:
+    work=Path(tmp)/'app'
+    shutil.copytree(root,work,ignore=shutil.ignore_patterns('out'))
+    for name,old,new in [('Api.java','https://api.instabox.sh',f'http://127.0.0.1:{port}'),
+                         ('AndroidManifest.xml','usesCleartextTraffic="false"','usesCleartextTraffic="true"')]:
+        f=work/name
+        assert old in f.read_text()
+        f.write_text(f.read_text().replace(old,new))
+    subprocess.run(['bash','build.sh'],cwd=work,check=True)
+    adb('reverse',f'tcp:{port}',f'tcp:{port}')
+    adb('install','--no-incremental','-r',work/'out/BoxManager.apk')
+    package='me.cloudmain.boxmanager'
+    adb('shell','pm','clear',package)
+    def launch(): adb('shell','am','start','-W','-n',package+'/.MainActivity')
+    launch()
+    find('使用 InstaBox 登录')
+    find('唤醒',False)
+    (root.parent/'manager-demo.png').write_bytes(adb('exec-out','screencap','-p'))
+    find('花费')
+    find('$2.48',False)
+    find('$9.52',False)
+    find('$0.0050',False)
+    (root.parent/'cost-demo.png').write_bytes(adb('exec-out','screencap','-p'))
+    find('个人中心')
+    find('PRO',False)
+    find('demo@example.com',False)
+    (root.parent/'profile-demo.png').write_bytes(adb('exec-out','screencap','-p'))
+    find('云服务器')
+    find('唤醒')
+    find('暂停')
+    find('取消')
+    assert changes==[('cloud-main','wake')]
+    find('暂停')
+    find('确认暂停')
+    find('恢复')
+    find('5 分钟  ›')
+    find('6 分钟')
+    find('保存')
+    find('6 分钟  ›',False)
+    adb('shell','input','swipe',350,1000,350,250,400)
+    find('启动')
+    find('暂停',False)
+    assert changes==[('cloud-main',x) for x in ('wake','suspend','resume','idle')]+[('dev-02','start')]
+    adb('shell','am','force-stop',package)
+    launch()
+    find('6 分钟  ›',False)
+    find('个人中心')
+    find('退出登录')
+    find('退出')
+    find('使用 InstaBox 登录',False)
+    print('PASS: pagination, wake, cancel, suspend, resume, idle, start, session, logout')
