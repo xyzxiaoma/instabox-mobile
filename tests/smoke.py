@@ -16,6 +16,7 @@ main = machine(1, 'cloud-main','suspended', True)
 other = machine(2,'dev-02','stopped')
 changes = []
 update_state = dict(checks=0, downloaded=False, advertise_new=False)
+auth_state = dict(polls=0)
 fake_apk = b'PK\x03\x04' + b'boxmanager-update-fixture' * 1024
 fake_sha256 = hashlib.sha256(fake_apk).hexdigest()
 
@@ -31,7 +32,7 @@ class Fixture(BaseHTTPRequestHandler):
         if self.path == '/releases/latest':
             update_state['checks'] += 1
             if not update_state['advertise_new']:
-                return self.reply(dict(tag_name='v1.3', name='云盒管理 1.3', body='', html_url=f'http://127.0.0.1:{port}/releases/tag/v1.3', assets=[]))
+                return self.reply(dict(tag_name='v1.4', name='云盒管理 1.4', body='', html_url=f'http://127.0.0.1:{port}/releases/tag/v1.4', assets=[]))
             return self.reply(dict(
                 tag_name='v9.9',
                 name='云盒管理 9.9 · Android',
@@ -68,6 +69,9 @@ class Fixture(BaseHTTPRequestHandler):
         if self.path.endswith('/device'):
             return self.reply(dict(deviceCode='test',userCode='TEST',interval=2,verificationUri='https://auth.instabox.sh'))
         if self.path.endswith('/token'):
+            auth_state['polls'] += 1
+            if auth_state['polls'] == 1:
+                return self.reply(dict(error=dict(code='authorization_pending')), status=400)
             return self.reply(dict(accessToken='fixture',refreshToken='fixture'))
         assert self.headers.get('Idempotency-Key')
         box=main if '/m_1' in self.path else other
@@ -135,6 +139,8 @@ with tempfile.TemporaryDirectory() as tmp:
     find('使用 InstaBox 登录',False)
     (root.parent/'login-demo.png').write_bytes(adb('exec-out','screencap','-p'))
     find('使用 InstaBox 登录')
+    find('复制授权码',False)
+    (root.parent/'auth-demo.png').write_bytes(adb('exec-out','screencap','-p'))
     find('唤醒',False)
     (root.parent/'manager-demo.png').write_bytes(adb('exec-out','screencap','-p'))
     find('花费')

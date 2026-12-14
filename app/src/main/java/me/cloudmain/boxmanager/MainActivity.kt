@@ -1,6 +1,8 @@
 package me.cloudmain.boxmanager
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -87,6 +89,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONException
@@ -118,12 +121,23 @@ private object Palette {
     val RedBorder = Color(0xFFFECACA)
 }
 
+private enum class AuthPollPhase {
+    WAITING,
+    CHECKING,
+    RETRYING,
+    SUCCEEDED
+}
+
 private data class DeviceAuthState(
     val deviceCode: String,
     val userCode: String,
     val browser: Uri,
     val intervalMs: Long,
-    val deadlineMs: Long
+    val deadlineMs: Long,
+    val openedBrowser: Boolean = false,
+    val phase: AuthPollPhase = AuthPollPhase.WAITING,
+    val statusNote: String = "",
+    val lastCheckedAt: String = ""
 )
 
 private data class ConfirmDialogState(
@@ -206,7 +220,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (authState != null) {
-            schedulePolling()
+            val current = authState!!
+            startAuthPolling(immediate = current.openedBrowser)
         } else if (!busy && signedIn && SystemClock.elapsedRealtime() - lastRefresh > 15_000L) {
             refresh()
         }
@@ -254,54 +269,134 @@ class MainActivity : ComponentActivity() {
                 intervalMs = maxOf(2, code.optInt("interval", 5)) * 1000L,
                 deadlineMs = SystemClock.elapsedRealtime() + code.optInt("expiresIn", 900) * 1000L
             )
-            authState = state
-            screen = ScreenState.DevicePrompt(state)
-            schedulePolling()
+            updateAuthState(state)
+            startAuthPolling(immediate = false)
         }
     }
 
-    private fun schedulePolling() {
-        pollJob?.cancel()
+    private fun updateAuthState(state: DeviceAuthState) {
+        authState = state
+        if (screen is ScreenState.DevicePrompt || screen is ScreenState.Loading) {
+            screen = ScreenState.DevicePrompt(state)
+        }
+    }
+
+    private fun openAuthBrowser() {
         val current = authState ?: return
-        if (!active || busy) return
+        updateAuthState(
+            current.copy(
+                openedBrowser = true,
+                phase = AuthPollPhase.WAITING,
+                statusNote = "在浏览器点击确认后，切回本应用将自动完成登录"
+            )
+        )
+        openBrowser(current.browser)
+    }
+
+    private fun copyUserCode(code: String) {
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText("InstaBox 授权码", code))
+        Toast.makeText(this, "已复制授权码 $code", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun checkAuthNow() {
+        if (authState == null) return
+        startAuthPolling(immediate = true)
+    }
+
+    private fun startAuthPolling(immediate: Boolean) {
+        pollJob?.cancel()
+        if (!active || authState == null) return
         pollJob = lifecycleScope.launch {
-            delay(current.intervalMs)
-            val latest = authState ?: return@launch
-            if (busy) return@launch
-            if (SystemClock.elapsedRealtime() >= latest.deadlineMs) {
-                showLogin("授权码已过期，请重试")
-                return@launch
-            }
-            busy = true
-            try {
-                val authorized = withContext(Dispatchers.IO) {
-                    try {
-                        api.authorize(latest.deviceCode)
-                        true
-                    } catch (e: Api.Failure) {
-                        when (e.code) {
-                            "slow_down" -> {
-                                authState = latest.copy(intervalMs = latest.intervalMs + 5000L)
-                                false
+            var nextDelay = if (immediate) 0L else (authState?.intervalMs ?: 5000L)
+            while (isActive) {
+                if (nextDelay > 0L) delay(nextDelay)
+                val latest = authState ?: return@launch
+                if (SystemClock.elapsedRealtime() >= latest.deadlineMs) {
+                    showLogin("授权码已过期，请重试")
+                    return@launch
+                }
+                updateAuthState(
+                    latest.copy(
+                        phase = AuthPollPhase.CHECKING,
+                        statusNote = if (latest.openedBrowser) "正在验证授权结果，请稍候..." else "正在检测授权状态..."
+                    )
+                )
+                try {
+                    val outcome = withContext(Dispatchers.IO) {
+                        try {
+                            api.authorize(latest.deviceCode)
+                            "ok"
+                        } catch (e: Api.Failure) {
+                            when (e.code) {
+                                "slow_down" -> "slow_down"
+                                "authorization_pending" -> "pending"
+                                else -> throw e
                             }
-                            "authorization_pending" -> false
-                            else -> throw e
                         }
                     }
+                    val now = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date())
+                    val refreshed = authState ?: return@launch
+                    when (outcome) {
+                        "ok" -> {
+                            updateAuthState(
+                                refreshed.copy(
+                                    phase = AuthPollPhase.SUCCEEDED,
+                                    statusNote = "授权成功，正在进入...",
+                                    lastCheckedAt = now
+                                )
+                            )
+                            delay(420L)
+                            authState = null
+                            refresh()
+                            return@launch
+                        }
+                        "slow_down" -> {
+                            val updatedInterval = minOf(refreshed.intervalMs + 3000L, 12_000L)
+                            updateAuthState(
+                                refreshed.copy(
+                                    intervalMs = updatedInterval,
+                                    phase = AuthPollPhase.WAITING,
+                                    statusNote = if (refreshed.openedBrowser) {
+                                        "尚未收到网页确认，正在持续自动检测..."
+                                    } else {
+                                        "等待在官方网页确认授权"
+                                    },
+                                    lastCheckedAt = now
+                                )
+                            )
+                            nextDelay = updatedInterval
+                        }
+                        else -> {
+                            updateAuthState(
+                                refreshed.copy(
+                                    phase = AuthPollPhase.WAITING,
+                                    statusNote = if (refreshed.openedBrowser) {
+                                        "尚未收到网页确认，正在持续自动检测..."
+                                    } else {
+                                        "等待在官方网页确认授权"
+                                    },
+                                    lastCheckedAt = now
+                                )
+                            )
+                            nextDelay = refreshed.intervalMs
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IOException) {
+                    val refreshed = authState ?: return@launch
+                    updateAuthState(
+                        refreshed.copy(
+                            phase = AuthPollPhase.RETRYING,
+                            statusNote = "网络波动，正在自动重试..."
+                        )
+                    )
+                    nextDelay = 2500L
+                } catch (e: Exception) {
+                    showLogin(errorMessage(e))
+                    return@launch
                 }
-                busy = false
-                if (authorized) {
-                    authState = null
-                    refresh()
-                } else {
-                    schedulePolling()
-                }
-            } catch (e: CancellationException) {
-                busy = false
-                throw e
-            } catch (e: Exception) {
-                busy = false
-                showLogin(errorMessage(e))
             }
         }
     }
@@ -542,7 +637,9 @@ class MainActivity : ComponentActivity() {
                     )
                     is ScreenState.DevicePrompt -> DevicePromptView(
                         auth = current.auth,
-                        onOpenBrowser = { openBrowser(current.auth.browser) },
+                        onOpenBrowser = { openAuthBrowser() },
+                        onCheckNow = { checkAuthNow() },
+                        onCopyCode = { copyUserCode(current.auth.userCode) },
                         onCancel = { showLogin("") }
                     )
                     is ScreenState.Loading -> LoadingView(message = current.message)
@@ -1082,8 +1179,24 @@ private fun LoginView(error: String, onLogin: () -> Unit) {
 private fun DevicePromptView(
     auth: DeviceAuthState,
     onOpenBrowser: () -> Unit,
+    onCheckNow: () -> Unit,
+    onCopyCode: () -> Unit,
     onCancel: () -> Unit
 ) {
+    val isChecking = auth.phase == AuthPollPhase.CHECKING
+    val isSucceeded = auth.phase == AuthPollPhase.SUCCEEDED
+    val isRetrying = auth.phase == AuthPollPhase.RETRYING
+
+    val (bannerBg, bannerBorder, bannerInk) = when {
+        isSucceeded -> Triple(Palette.EmeraldSoft, Color(0xFFA7F3D0), Palette.Emerald)
+        isRetrying -> Triple(Palette.AmberSoft, Color(0xFFFDE68A), Palette.Amber)
+        isChecking || auth.openedBrowser -> Triple(Palette.AccentSoft, Palette.AccentBorder, Palette.Accent)
+        else -> Triple(Palette.MiniSurface, Palette.Border, Palette.TextSecondary)
+    }
+    val statusText = auth.statusNote.ifEmpty {
+        if (auth.openedBrowser) "已打开官方页面，授权后切回将自动登录" else "点击下方按钮前往官方页面核对授权码"
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1099,63 +1212,207 @@ private fun DevicePromptView(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "打开官方页面并核对下方授权码，确认后切回本应用即可自动登录。",
+            text = "打开官方页面并核对下方授权码，确认后切回本应用即可自动完成登录。",
             fontSize = 12.sp,
             color = Palette.TextSecondary,
             lineHeight = 18.sp
         )
         Spacer(modifier = Modifier.height(14.dp))
-        BentoCard(padding = PaddingValues(vertical = 22.dp, horizontal = 16.dp)) {
-            Text(
-                text = "设备授权码",
-                fontSize = 11.sp,
-                color = Palette.TextMuted,
+        BentoCard(padding = PaddingValues(vertical = 20.dp, horizontal = 16.dp)) {
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(8.dp))
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "设备授权码",
+                    fontSize = 11.sp,
+                    color = Palette.TextMuted,
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Palette.MiniSurface)
+                        .border(0.75.dp, Palette.Border, RoundedCornerShape(7.dp))
+                        .clickable(onClick = onCopyCode)
+                        .padding(horizontal = 8.dp, vertical = 3.5.dp)
+                ) {
+                    Text(
+                        text = "复制授权码",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Palette.TextBody
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
             SelectionContainer {
                 Text(
                     text = auth.userCode,
-                    fontSize = 24.sp,
+                    fontSize = 25.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 2.sp,
+                    letterSpacing = 2.5.sp,
                     color = Palette.Ink,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+            Spacer(modifier = Modifier.height(14.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = bannerBg,
+                border = BorderStroke(0.75.dp, bannerBorder)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isSucceeded) {
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(Palette.Emerald),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "✓",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    } else {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 1.8.dp,
+                            color = bannerInk,
+                            trackColor = bannerBorder
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(9.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = statusText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = bannerInk,
+                            lineHeight = 16.sp
+                        )
+                        if (auth.lastCheckedAt.isNotEmpty() && !isSucceeded) {
+                            Spacer(modifier = Modifier.height(1.dp))
+                            Text(
+                                text = "上次检测 ${auth.lastCheckedAt}",
+                                style = TextStyle(
+                                    fontSize = 10.sp,
+                                    color = Palette.TextMuted,
+                                    fontFeatureSettings = "tnum"
+                                )
+                            )
+                        }
+                    }
+                }
+            }
         }
         Spacer(modifier = Modifier.height(16.dp))
-        Button(
-            onClick = onOpenBrowser,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(42.dp),
-            shape = RoundedCornerShape(11.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Palette.Ink,
-                contentColor = Color.White
-            ),
-            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
-        ) {
-            Text(text = "打开官方授权页", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        OutlinedButton(
-            onClick = onCancel,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp),
-            shape = RoundedCornerShape(11.dp),
-            border = BorderStroke(1.dp, Palette.Border),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = Palette.Surface,
-                contentColor = Palette.TextBody
-            )
-        ) {
-            Text(text = "取消", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        if (auth.openedBrowser) {
+            Button(
+                onClick = onCheckNow,
+                enabled = !isChecking && !isSucceeded,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp),
+                shape = RoundedCornerShape(11.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Palette.Ink,
+                    contentColor = Color.White,
+                    disabledContainerColor = Palette.Ink.copy(alpha = 0.65f),
+                    disabledContentColor = Color.White
+                ),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
+            ) {
+                if (isChecking) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 1.8.dp,
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(text = "正在验证授权...", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                } else {
+                    Text(text = "我已完成授权，立即检查", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onOpenBrowser,
+                    enabled = !isSucceeded,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp),
+                    shape = RoundedCornerShape(11.dp),
+                    border = BorderStroke(1.dp, Palette.Border),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Palette.Surface,
+                        contentColor = Palette.TextBody
+                    )
+                ) {
+                    Text(text = "重新打开授权页", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                }
+                OutlinedButton(
+                    onClick = onCancel,
+                    enabled = !isSucceeded,
+                    modifier = Modifier
+                        .width(88.dp)
+                        .height(40.dp),
+                    shape = RoundedCornerShape(11.dp),
+                    border = BorderStroke(1.dp, Palette.Border),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Palette.Surface,
+                        contentColor = Palette.TextSecondary
+                    )
+                ) {
+                    Text(text = "取消", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        } else {
+            Button(
+                onClick = onOpenBrowser,
+                enabled = !isSucceeded,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp),
+                shape = RoundedCornerShape(11.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Palette.Ink,
+                    contentColor = Color.White
+                ),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
+            ) {
+                Text(text = "打开官方授权页", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onCancel,
+                enabled = !isSucceeded,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp),
+                shape = RoundedCornerShape(11.dp),
+                border = BorderStroke(1.dp, Palette.Border),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Palette.Surface,
+                    contentColor = Palette.TextBody
+                )
+            ) {
+                Text(text = "取消", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            }
         }
     }
 }
