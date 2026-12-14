@@ -5,6 +5,9 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 root = Path(__file__).resolve().parents[1]
+svg = ElementTree.parse(root/'docs/favicon.svg').find('{http://www.w3.org/2000/svg}path')
+logo = ElementTree.parse(root/'res/drawable/icon.xml').find('group/path')
+assert svg.get('d') == logo.get('{http://schemas.android.com/apk/res/android}pathData')
 def machine(i, name, state, automatic=False):
     return dict(id='m_'+str(i), name=name, state=state, template=dict(id='agent-browser'),
                 autoSuspendAfterSeconds=300, autoSuspendedAt="2026-12-14T00:00:00Z" if automatic else None,
@@ -88,6 +91,8 @@ with tempfile.TemporaryDirectory() as tmp:
     adb('shell','pm','clear',package)
     def launch(): adb('shell','am','start','-W','-n',package+'/.MainActivity')
     launch()
+    find('使用 InstaBox 登录',False)
+    (root.parent/'login-demo.png').write_bytes(adb('exec-out','screencap','-p'))
     find('使用 InstaBox 登录')
     find('唤醒',False)
     (root.parent/'manager-demo.png').write_bytes(adb('exec-out','screencap','-p'))

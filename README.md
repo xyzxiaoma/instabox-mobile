@@ -1,14 +1,15 @@
-# 云盒管理
+# <img src="docs/favicon.svg" width="32" alt=""> 云盒管理
 
 个人使用的非官方 InstaBox 安卓客户端，支持 Android 8.0 及以上。只申请联网权限。
 
 <p>
-  <img src="docs/servers.png" width="31%" alt="云服务器">
-  <img src="docs/cost.png" width="31%" alt="花费">
-  <img src="docs/profile.png" width="31%" alt="个人中心">
+  <img src="docs/login.png" width="24%" alt="登录">
+  <img src="docs/servers.png" width="24%" alt="云服务器">
+  <img src="docs/cost.png" width="24%" alt="花费">
+  <img src="docs/profile.png" width="24%" alt="个人中心">
 </p>
 
-以上为 Android 14 模拟器截图，使用演示数据。
+以上为 Android 14 模拟器截图，使用演示数据。应用图标沿用提供的 [InstaBox SVG](docs/favicon.svg)，客户端由个人维护。
 
 ## 三个页面
 
@@ -18,7 +19,7 @@
 
 ## 第一次使用
 
-安装 `BoxManager-1.1.apk`，点击“使用 InstaBox 登录”，再点“打开官方授权页”。核对设备码和账号，确认授权后切回应用，等待几秒。退出会清除本机登录凭据，不会让其他设备退出。
+安装 `BoxManager-1.2.apk`，点击“使用 InstaBox 登录”，再点“打开官方授权页”。核对设备码和账号，确认授权后切回应用，等待几秒。退出会清除本机登录凭据，不会让其他设备退出。
 
 应用直连官方 API，使用设备授权和会话续期。登录权限与官方 CLI 会话相同。凭据由 Android Keystore 中的密钥加密。请只在本人信任的手机上授权。手机丢失时，应在账号侧撤销访问。
 
