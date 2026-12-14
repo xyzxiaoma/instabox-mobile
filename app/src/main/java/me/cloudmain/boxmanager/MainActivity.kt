@@ -1,0 +1,2335 @@
+package me.cloudmain.boxmanager
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
+import android.provider.Settings
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
+import java.io.File
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONException
+import org.json.JSONObject
+
+private object Palette {
+    val Canvas = Color(0xFFF5F7FA)
+    val Surface = Color(0xFFFFFFFF)
+    val MiniSurface = Color(0xFFF8FAFC)
+    val Inset = Color(0xFFF1F5F9)
+    val Border = Color(0xFFE8EDF3)
+    val MiniBorder = Color(0xFFEDF1F6)
+    val BorderStrong = Color(0xFFD6DEE8)
+    val Divider = Color(0xFFF1F4F8)
+    val Shadow = Color(0x160F172A)
+    val Ink = Color(0xFF0F172A)
+    val TextBody = Color(0xFF334155)
+    val TextSecondary = Color(0xFF64748B)
+    val TextMuted = Color(0xFF94A3B8)
+    val Accent = Color(0xFF2563EB)
+    val AccentSoft = Color(0xFFEFF6FF)
+    val AccentBorder = Color(0xFFDBEAFE)
+    val Emerald = Color(0xFF059669)
+    val EmeraldSoft = Color(0xFFECFDF5)
+    val Amber = Color(0xFFD97706)
+    val AmberSoft = Color(0xFFFFFBEB)
+    val Red = Color(0xFFDC2626)
+    val RedSoft = Color(0xFFFEF2F2)
+    val RedBorder = Color(0xFFFECACA)
+}
+
+private data class DeviceAuthState(
+    val deviceCode: String,
+    val userCode: String,
+    val browser: Uri,
+    val intervalMs: Long,
+    val deadlineMs: Long
+)
+
+private data class ConfirmDialogState(
+    val title: String,
+    val message: String,
+    val confirmLabel: String,
+    val destructive: Boolean = false,
+    val onConfirm: () -> Unit
+)
+
+private sealed interface UpdateDialogState {
+    data class Available(val release: ReleaseInfo) : UpdateDialogState
+    data class Downloading(val release: ReleaseInfo, val downloaded: Long, val total: Long) : UpdateDialogState
+    data class NeedPermission(val release: ReleaseInfo, val file: File) : UpdateDialogState
+    data class Error(val release: ReleaseInfo, val message: String) : UpdateDialogState
+}
+
+private sealed interface ScreenState {
+    data class Login(val error: String = "") : ScreenState
+    data class DevicePrompt(val auth: DeviceAuthState) : ScreenState
+    data class Loading(val message: String, val signedIn: Boolean) : ScreenState
+    data class Servers(val boxes: List<Machine>, val updatedAt: String) : ScreenState
+    data class Spending(val usage: JSONObject) : ScreenState
+    data class Profile(val me: JSONObject) : ScreenState
+    data class Error(val message: String, val signedIn: Boolean) : ScreenState
+}
+
+class MainActivity : ComponentActivity() {
+    private lateinit var session: Session
+    private lateinit var api: Api
+
+    private var activeTab by mutableIntStateOf(0)
+    private var signedIn by mutableStateOf(false)
+    private var busy by mutableStateOf(false)
+    private var screen by mutableStateOf<ScreenState>(ScreenState.Loading("正在连接", false))
+    private var confirmDialog by mutableStateOf<ConfirmDialogState?>(null)
+    private var idlePickerMachine by mutableStateOf<Machine?>(null)
+    private var availableUpdate by mutableStateOf<ReleaseInfo?>(null)
+    private var checkingUpdate by mutableStateOf(false)
+    private var updateChecked by mutableStateOf(false)
+    private var updateDialog by mutableStateOf<UpdateDialogState?>(null)
+
+    private var authState: DeviceAuthState? = null
+    private var pollJob: Job? = null
+    private var downloadJob: Job? = null
+    private var pendingInstallFile: File? = null
+    private var active = false
+    private var lastRefresh = 0L
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE),
+            navigationBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE)
+        )
+        session = Session(getPreferences(MODE_PRIVATE))
+        api = Api(session)
+
+        setContent {
+            BoxManagerTheme {
+                AppRoot()
+            }
+        }
+
+        runTask("正在连接", false, { session.load() != null }) { exists ->
+            if (exists) refresh() else showLogin("")
+        }
+        checkForUpdate(silent = true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        active = true
+        pendingInstallFile?.let { apk ->
+            if (apk.exists() && packageManager.canRequestPackageInstalls()) {
+                pendingInstallFile = null
+                updateDialog = null
+                launchApkInstaller(apk)
+                return
+            }
+        }
+        if (authState != null) {
+            schedulePolling()
+        } else if (!busy && signedIn && SystemClock.elapsedRealtime() - lastRefresh > 15_000L) {
+            refresh()
+        }
+    }
+
+    override fun onPause() {
+        active = false
+        pollJob?.cancel()
+        pollJob = null
+        super.onPause()
+    }
+
+    private fun showLogin(error: String) {
+        pollJob?.cancel()
+        pollJob = null
+        authState = null
+        signedIn = false
+        activeTab = 0
+        confirmDialog = null
+        idlePickerMachine = null
+        screen = ScreenState.Login(error)
+    }
+
+    private fun startLogin() {
+        runTask("正在获取授权码", false, { api.begin() }) { code ->
+            val rawUrl = code.optString("verificationUriComplete").ifEmpty { code.optString("verificationUri") }
+            val uri = Uri.parse(rawUrl)
+            val deviceCode = code.optString("deviceCode")
+            val userCode = code.optString("userCode")
+            val allowedHosts = setOf(
+                "auth.instabox.sh",
+                "dashboard.instabox.sh",
+                "instabox.sh",
+                "api.instabox.sh",
+                "github.com"
+            )
+            if (uri.scheme != "https" || uri.host !in allowedHosts || deviceCode.isEmpty() || userCode.isEmpty()) {
+                showLogin("未能验证官方授权地址，请重试")
+                return@runTask
+            }
+            val state = DeviceAuthState(
+                deviceCode = deviceCode,
+                userCode = userCode,
+                browser = uri,
+                intervalMs = maxOf(2, code.optInt("interval", 5)) * 1000L,
+                deadlineMs = SystemClock.elapsedRealtime() + code.optInt("expiresIn", 900) * 1000L
+            )
+            authState = state
+            screen = ScreenState.DevicePrompt(state)
+            schedulePolling()
+        }
+    }
+
+    private fun schedulePolling() {
+        pollJob?.cancel()
+        val current = authState ?: return
+        if (!active || busy) return
+        pollJob = lifecycleScope.launch {
+            delay(current.intervalMs)
+            val latest = authState ?: return@launch
+            if (busy) return@launch
+            if (SystemClock.elapsedRealtime() >= latest.deadlineMs) {
+                showLogin("授权码已过期，请重试")
+                return@launch
+            }
+            busy = true
+            try {
+                val authorized = withContext(Dispatchers.IO) {
+                    try {
+                        api.authorize(latest.deviceCode)
+                        true
+                    } catch (e: Api.Failure) {
+                        when (e.code) {
+                            "slow_down" -> {
+                                authState = latest.copy(intervalMs = latest.intervalMs + 5000L)
+                                false
+                            }
+                            "authorization_pending" -> false
+                            else -> throw e
+                        }
+                    }
+                }
+                busy = false
+                if (authorized) {
+                    authState = null
+                    refresh()
+                } else {
+                    schedulePolling()
+                }
+            } catch (e: CancellationException) {
+                busy = false
+                throw e
+            } catch (e: Exception) {
+                busy = false
+                showLogin(errorMessage(e))
+            }
+        }
+    }
+
+    private fun refresh() {
+        signedIn = true
+        when (activeTab) {
+            1 -> runTask("正在读取花费", true, { api.usage() }) { usage ->
+                screen = ScreenState.Spending(usage)
+            }
+            2 -> runTask("正在读取账号信息", true, { api.profile() }) { me ->
+                screen = ScreenState.Profile(me)
+            }
+            else -> runTask("正在读取机器状态", true, { api.list() }) { boxes ->
+                val time = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date())
+                screen = ScreenState.Servers(boxes, time)
+            }
+        }
+    }
+
+    private fun changeMachine(box: Machine, action: String, seconds: Int, loadingText: String) {
+        runTask(loadingText, true, {
+            api.change(box, action, seconds)
+            api.list()
+        }) { boxes ->
+            val time = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date())
+            screen = ScreenState.Servers(boxes, time)
+        }
+    }
+
+    private fun logout() {
+        confirmDialog = ConfirmDialogState(
+            title = "退出登录",
+            message = "删除保存在这台手机上的登录凭据，不会影响其他设备。",
+            confirmLabel = "退出",
+            destructive = true
+        ) {
+            runTask("正在退出", true, {
+                session.clear()
+                true
+            }) {
+                showLogin("")
+            }
+        }
+    }
+
+    private fun <T> runTask(
+        loading: String?,
+        keepSignedIn: Boolean,
+        action: () -> T,
+        onDone: (T) -> Unit
+    ) {
+        if (busy) return
+        busy = true
+        if (loading != null) {
+            screen = ScreenState.Loading(loading, keepSignedIn)
+        }
+        lifecycleScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { action() }
+                busy = false
+                lastRefresh = SystemClock.elapsedRealtime()
+                onDone(result)
+            } catch (e: CancellationException) {
+                busy = false
+                throw e
+            } catch (e: Exception) {
+                busy = false
+                val failure = e as? Api.Failure
+                val message = errorMessage(e)
+                if ((failure != null && failure.status == 401) || authState != null) {
+                    showLogin(message)
+                } else {
+                    screen = ScreenState.Error(message, signedIn)
+                }
+            }
+        }
+    }
+
+    private fun errorMessage(e: Exception): String = when (e) {
+        is Api.Failure -> e.message()
+        is IOException -> "网络异常，请检查连接后重试"
+        is JSONException -> "数据格式异常，请重试"
+        else -> "处理失败，请重新登录"
+    }
+
+    private fun openBrowser(uri: Uri) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "没有可用的浏览器", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun checkForUpdate(silent: Boolean) {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        lifecycleScope.launch {
+            try {
+                val release = withContext(Dispatchers.IO) { Updater.checkLatest() }
+                checkingUpdate = false
+                updateChecked = true
+                availableUpdate = release
+                if (release != null) {
+                    updateDialog = UpdateDialogState.Available(release)
+                } else if (!silent) {
+                    Toast.makeText(this@MainActivity, "当前已是最新版本 (${BuildConfig.VERSION_NAME})", Toast.LENGTH_SHORT).show()
+                }
+            } catch (_: CancellationException) {
+                checkingUpdate = false
+            } catch (_: Exception) {
+                checkingUpdate = false
+                if (!silent) {
+                    Toast.makeText(this@MainActivity, "检查更新失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun startDownloadUpdate(release: ReleaseInfo) {
+        downloadJob?.cancel()
+        updateDialog = UpdateDialogState.Downloading(release, 0L, release.sizeBytes)
+        var cancelled = false
+        downloadJob = lifecycleScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    Updater.downloadApk(
+                        cacheDir = cacheDir,
+                        release = release,
+                        isCancelled = { cancelled }
+                    ) { downloaded, total ->
+                        runOnUiThread {
+                            val current = updateDialog
+                            if (current is UpdateDialogState.Downloading && current.release == release) {
+                                updateDialog = current.copy(downloaded = downloaded, total = total)
+                            }
+                        }
+                    }
+                }
+                if (packageManager.canRequestPackageInstalls()) {
+                    updateDialog = null
+                    launchApkInstaller(file)
+                } else {
+                    pendingInstallFile = file
+                    updateDialog = UpdateDialogState.NeedPermission(release, file)
+                }
+            } catch (e: CancellationException) {
+                cancelled = true
+                throw e
+            } catch (e: Exception) {
+                if (!cancelled) {
+                    updateDialog = UpdateDialogState.Error(release, e.message ?: "下载失败，请稍后重试")
+                }
+            }
+        }
+    }
+
+    private fun cancelDownloadUpdate() {
+        downloadJob?.cancel()
+        downloadJob = null
+        updateDialog = null
+    }
+
+    private fun requestInstallPermission(file: File) {
+        pendingInstallFile = file
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "请在系统设置中允许此应用安装更新", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun launchApkInstaller(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "无法调起系统安装器，请改用浏览器下载", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @Composable
+    private fun AppRoot() {
+        val current = screen
+        val showChrome = when (current) {
+            is ScreenState.Servers, is ScreenState.Spending, is ScreenState.Profile -> true
+            is ScreenState.Loading -> current.signedIn
+            is ScreenState.Error -> current.signedIn
+            is ScreenState.Login, is ScreenState.DevicePrompt -> false
+        }
+
+        Scaffold(
+            containerColor = if (current is ScreenState.Login) Palette.Surface else Palette.Canvas,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                if (showChrome) {
+                    TopHeader(
+                        title = tabTitle(activeTab),
+                        onRefresh = { if (!busy) refresh() }
+                    )
+                } else if (current is ScreenState.DevicePrompt) {
+                    TopHeader(title = "云盒管理", onRefresh = null)
+                }
+            },
+            bottomBar = {
+                if (showChrome) {
+                    BottomNavBar(
+                        selected = activeTab,
+                        hasUpdateBadge = availableUpdate != null,
+                        onSelect = { idx ->
+                            if (activeTab != idx && !busy) {
+                                activeTab = idx
+                                refresh()
+                            }
+                        }
+                    )
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                when (current) {
+                    is ScreenState.Login -> LoginView(
+                        error = current.error,
+                        onLogin = { startLogin() }
+                    )
+                    is ScreenState.DevicePrompt -> DevicePromptView(
+                        auth = current.auth,
+                        onOpenBrowser = { openBrowser(current.auth.browser) },
+                        onCancel = { showLogin("") }
+                    )
+                    is ScreenState.Loading -> LoadingView(message = current.message)
+                    is ScreenState.Servers -> ServersView(
+                        boxes = current.boxes,
+                        updatedAt = current.updatedAt,
+                        onPickIdle = { idlePickerMachine = it },
+                        onAction = { box, action, label ->
+                            val execute = { changeMachine(box, action, 0, "正在$label ${box.name}") }
+                            if (action == "suspend") {
+                                confirmDialog = ConfirmDialogState(
+                                    title = "暂停 ${box.name}？",
+                                    message = "运行中的任务将会暂停，连接会断开。手动暂停后需要手动恢复。",
+                                    confirmLabel = "确认暂停",
+                                    destructive = true,
+                                    onConfirm = execute
+                                )
+                            } else {
+                                execute()
+                            }
+                        }
+                    )
+                    is ScreenState.Spending -> SpendingView(usage = current.usage)
+                    is ScreenState.Profile -> ProfileView(
+                        me = current.me,
+                        availableUpdate = availableUpdate,
+                        checkingUpdate = checkingUpdate,
+                        updateChecked = updateChecked,
+                        onCheckUpdate = {
+                            val cached = availableUpdate
+                            if (cached != null) {
+                                updateDialog = UpdateDialogState.Available(cached)
+                            } else {
+                                checkForUpdate(silent = false)
+                            }
+                        },
+                        onLogout = { logout() }
+                    )
+                    is ScreenState.Error -> ErrorView(
+                        message = current.message,
+                        showLogout = !current.signedIn || activeTab == 2,
+                        onRetry = { refresh() },
+                        onLogout = { logout() }
+                    )
+                }
+            }
+        }
+
+        idlePickerMachine?.let { machine ->
+            IdlePickerDialog(
+                machine = machine,
+                onDismiss = { idlePickerMachine = null },
+                onPicked = { seconds ->
+                    idlePickerMachine = null
+                    if (seconds != machine.idle) {
+                        val note = if (seconds == 0) {
+                            "关闭后，机器可能持续运行并消耗额度。"
+                        } else {
+                            "设置在下次唤醒后仍生效。"
+                        }
+                        confirmDialog = ConfirmDialogState(
+                            title = "修改 ${machine.name} 的休眠时间？",
+                            message = "${idleLabel(machine.idle)}  →  ${idleLabel(seconds)}\n$note",
+                            confirmLabel = "保存",
+                            onConfirm = { changeMachine(machine, "idle", seconds, "正在更新休眠时间") }
+                        )
+                    }
+                }
+            )
+        }
+
+        confirmDialog?.let { dlg ->
+            ConfirmModal(
+                state = dlg,
+                onDismiss = { confirmDialog = null },
+                onConfirm = {
+                    confirmDialog = null
+                    dlg.onConfirm()
+                }
+            )
+        }
+
+        updateDialog?.let { state ->
+            UpdateModal(
+                state = state,
+                onDismiss = {
+                    if (state is UpdateDialogState.Downloading) cancelDownloadUpdate()
+                    else updateDialog = null
+                },
+                onDownload = { startDownloadUpdate(it) },
+                onOpenBrowser = { release ->
+                    val target = release.htmlUrl.ifEmpty { release.apkUrl }
+                    if (target.isNotEmpty()) openBrowser(Uri.parse(target))
+                },
+                onRequestPermission = { requestInstallPermission(it) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun BoxManagerTheme(content: @Composable () -> Unit) {
+    val scheme = lightColorScheme(
+        primary = Palette.Ink,
+        onPrimary = Color.White,
+        secondary = Palette.Accent,
+        onSecondary = Color.White,
+        background = Palette.Canvas,
+        onBackground = Palette.Ink,
+        surface = Palette.Surface,
+        onSurface = Palette.Ink,
+        surfaceVariant = Palette.Inset,
+        onSurfaceVariant = Palette.TextSecondary,
+        outline = Palette.Border,
+        error = Palette.Red
+    )
+    MaterialTheme(colorScheme = scheme, content = content)
+}
+
+private fun tabTitle(index: Int): String = when (index) {
+    1 -> "花费"
+    2 -> "个人中心"
+    else -> "云服务器"
+}
+
+private fun idleLabel(seconds: Int): String = if (seconds == 0) "不休眠" else "${seconds / 60} 分钟"
+
+private fun formatMoney(amount: Double): String {
+    if (!amount.isFinite()) return "—"
+    return if (amount > 0.0 && amount < 0.01) {
+        String.format(Locale.US, "$%.4f", amount)
+    } else {
+        String.format(Locale.US, "$%.2f", amount)
+    }
+}
+
+private fun fieldText(obj: JSONObject?, key: String, fallback: String): String {
+    if (obj == null || obj.isNull(key)) return fallback
+    val value = obj.optString(key).trim()
+    return value.ifEmpty { fallback }
+}
+
+@Composable
+private fun BrandHeroMark(size: Dp, cornerRadius: Dp) {
+    val shape = RoundedCornerShape(cornerRadius)
+    Surface(
+        modifier = Modifier
+            .size(size)
+            .shadow(4.dp, shape, ambientColor = Palette.Shadow, spotColor = Palette.Shadow),
+        shape = shape,
+        color = Palette.Surface,
+        border = BorderStroke(1.dp, Palette.Border)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            Image(
+                painter = painterResource(id = R.drawable.icon),
+                contentDescription = "云盒管理",
+                modifier = Modifier.size(size * 0.72f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TopHeader(title: String, onRefresh: (() -> Unit)?) {
+    Surface(
+        color = Palette.Surface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.statusBarsPadding()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.icon),
+                    contentDescription = "云盒管理",
+                    modifier = Modifier.size(23.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Palette.Ink,
+                    letterSpacing = (-0.2).sp,
+                    modifier = Modifier.weight(1f)
+                )
+                if (onRefresh != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(Palette.MiniSurface)
+                            .border(0.75.dp, Palette.Border, RoundedCornerShape(9.dp))
+                            .clickable(onClick = onRefresh),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.refresh),
+                            contentDescription = "刷新",
+                            tint = Palette.TextBody,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 0.75.dp, color = Palette.Border)
+        }
+    }
+}
+
+@Composable
+private fun BottomNavBar(
+    selected: Int,
+    hasUpdateBadge: Boolean,
+    onSelect: (Int) -> Unit
+) {
+    val tabs = listOf(
+        Triple("云服务器", R.drawable.server, 0),
+        Triple("花费", R.drawable.wallet, 1),
+        Triple("个人中心", R.drawable.user, 2)
+    )
+    Surface(
+        color = Palette.Surface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.navigationBarsPadding()) {
+            HorizontalDivider(thickness = 0.75.dp, color = Palette.Border)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEach { (label, iconRes, idx) ->
+                    val isSelected = selected == idx
+                    val tint = if (isSelected) Palette.Accent else Palette.TextMuted
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelect(idx) }
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(40.dp)
+                                .height(23.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isSelected) Palette.AccentSoft else Color.Transparent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                painter = painterResource(id = iconRes),
+                                contentDescription = label,
+                                tint = tint,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            if (idx == 2 && hasUpdateBadge) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 3.dp, end = 9.dp)
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(Palette.Red)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = label,
+                            fontSize = 10.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = tint,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BentoCard(
+    modifier: Modifier = Modifier,
+    radius: Dp = 15.dp,
+    padding: PaddingValues = PaddingValues(14.dp),
+    content: @Composable () -> Unit
+) {
+    val shape = RoundedCornerShape(radius)
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(2.dp, shape, ambientColor = Palette.Shadow, spotColor = Palette.Shadow),
+        shape = shape,
+        color = Palette.Surface,
+        border = BorderStroke(0.75.dp, Palette.Border)
+    ) {
+        Column(modifier = Modifier.padding(padding)) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun BentoKpiTile(
+    label: String,
+    value: String,
+    dotColor: Color,
+    valueColor: Color = Palette.Ink,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(13.dp)
+    Surface(
+        modifier = modifier.shadow(1.5.dp, shape, ambientColor = Palette.Shadow, spotColor = Palette.Shadow),
+        shape = shape,
+        color = Palette.Surface,
+        border = BorderStroke(0.75.dp, Palette.Border)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = label,
+                    fontSize = 10.5.sp,
+                    color = Palette.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = value,
+                style = TextStyle(
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = valueColor,
+                    letterSpacing = (-0.3).sp,
+                    fontFeatureSettings = "tnum"
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpecMiniCard(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = Palette.MiniSurface,
+        border = BorderStroke(0.75.dp, Palette.MiniBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = label,
+                fontSize = 10.sp,
+                color = Palette.TextMuted,
+                maxLines = 1
+            )
+            Text(
+                text = value,
+                style = TextStyle(
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Palette.Ink,
+                    fontFeatureSettings = "tnum"
+                ),
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatusPill(label: String, textColor: Color, bgColor: Color, showDot: Boolean = true) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bgColor)
+            .padding(horizontal = 7.5.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (showDot) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(textColor)
+            )
+            Spacer(modifier = Modifier.width(4.5.dp))
+        }
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            lineHeight = 13.sp
+        )
+    }
+}
+
+@Composable
+private fun LoginView(error: String, onLogin: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFFF8FAFF), Palette.Surface, Palette.Surface)
+                )
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(modifier = Modifier.weight(1.15f))
+            BrandHeroMark(size = 64.dp, cornerRadius = 18.dp)
+            Spacer(modifier = Modifier.height(18.dp))
+            Text(
+                text = "云盒管理",
+                fontSize = 19.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Palette.Ink,
+                letterSpacing = (-0.3).sp
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "轻量管理 InstaBox 云服务器与用量",
+                fontSize = 12.sp,
+                color = Palette.TextSecondary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(18.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf("设备码授权", "Keystore 加密", "实时启停").forEach { tag ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Palette.MiniSurface,
+                        border = BorderStroke(0.75.dp, Palette.Border)
+                    ) {
+                        Text(
+                            text = tag,
+                            fontSize = 10.5.sp,
+                            color = Palette.TextSecondary,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.weight(1.45f))
+            if (error.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = Palette.RedSoft,
+                    border = BorderStroke(0.75.dp, Palette.RedBorder)
+                ) {
+                    Text(
+                        text = error,
+                        fontSize = 12.sp,
+                        color = Palette.Red,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                    )
+                }
+            }
+            Button(
+                onClick = onLogin,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Palette.Ink,
+                    contentColor = Color.White
+                ),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
+            ) {
+                Text(
+                    text = "使用 InstaBox 登录",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            Spacer(modifier = Modifier.height(11.dp))
+            Text(
+                text = "在官方网页完成授权后，请返回此应用",
+                fontSize = 11.sp,
+                color = Palette.TextSecondary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(22.dp))
+            Text(
+                text = "非官方客户端 · 凭据仅保存在本机",
+                fontSize = 10.5.sp,
+                color = Palette.TextMuted,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun DevicePromptView(
+    auth: DeviceAuthState,
+    onOpenBrowser: () -> Unit,
+    onCancel: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 18.dp)
+    ) {
+        Text(
+            text = "确认设备授权",
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Palette.Ink
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "打开官方页面并核对下方授权码，确认后切回本应用即可自动登录。",
+            fontSize = 12.sp,
+            color = Palette.TextSecondary,
+            lineHeight = 18.sp
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        BentoCard(padding = PaddingValues(vertical = 22.dp, horizontal = 16.dp)) {
+            Text(
+                text = "设备授权码",
+                fontSize = 11.sp,
+                color = Palette.TextMuted,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SelectionContainer {
+                Text(
+                    text = auth.userCode,
+                    fontSize = 24.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 2.sp,
+                    color = Palette.Ink,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        Button(
+            onClick = onOpenBrowser,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp),
+            shape = RoundedCornerShape(11.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Palette.Ink,
+                contentColor = Color.White
+            ),
+            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
+        ) {
+            Text(text = "打开官方授权页", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onCancel,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp),
+            shape = RoundedCornerShape(11.dp),
+            border = BorderStroke(1.dp, Palette.Border),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = Palette.Surface,
+                contentColor = Palette.TextBody
+            )
+        ) {
+            Text(text = "取消", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+private fun LoadingView(message: String) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(22.dp),
+            strokeWidth = 2.2.dp,
+            color = Palette.Accent,
+            trackColor = Palette.Border
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = message,
+            fontSize = 12.sp,
+            color = Palette.TextSecondary
+        )
+    }
+}
+
+@Composable
+private fun ErrorView(
+    message: String,
+    showLogout: Boolean,
+    onRetry: () -> Unit,
+    onLogout: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp, vertical = 18.dp)
+    ) {
+        BentoCard(padding = PaddingValues(16.dp)) {
+            Text(
+                text = "暂未确认结果",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Palette.Ink
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = message,
+                fontSize = 12.sp,
+                color = Palette.Red,
+                lineHeight = 18.sp
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Button(
+                onClick = onRetry,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Palette.Ink,
+                    contentColor = Color.White
+                ),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
+            ) {
+                Text(text = "重新读取状态", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+        if (showLogout) {
+            Spacer(modifier = Modifier.height(10.dp))
+            LogoutOutlineButton(onClick = onLogout)
+        }
+    }
+}
+
+@Composable
+private fun ServersView(
+    boxes: List<Machine>,
+    updatedAt: String,
+    onPickIdle: (Machine) -> Unit,
+    onAction: (Machine, String, String) -> Unit
+) {
+    val runningCount = boxes.count { it.state == "running" }
+    val standbyCount = boxes.size - runningCount
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BentoKpiTile(
+                label = "运行中",
+                value = "$runningCount",
+                dotColor = if (runningCount > 0) Palette.Emerald else Palette.TextMuted,
+                valueColor = if (runningCount > 0) Palette.Emerald else Palette.Ink,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+            BentoKpiTile(
+                label = "待机 / 关机",
+                value = "$standbyCount",
+                dotColor = Palette.Amber,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+            BentoKpiTile(
+                label = "全部实例",
+                value = "${boxes.size}",
+                dotColor = Palette.Accent,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp, vertical = 1.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "实例列表",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = Palette.TextSecondary,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "$updatedAt 更新",
+                style = TextStyle(
+                    fontSize = 10.5.sp,
+                    color = Palette.TextMuted,
+                    fontFeatureSettings = "tnum"
+                )
+            )
+        }
+
+        if (boxes.isEmpty()) {
+            BentoCard(padding = PaddingValues(vertical = 32.dp, horizontal = 16.dp)) {
+                Text(
+                    text = "当前账号下没有机器",
+                    fontSize = 12.sp,
+                    color = Palette.TextMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        } else {
+            boxes.forEach { box ->
+                MachineCard(
+                    box = box,
+                    onPickIdle = { onPickIdle(box) },
+                    onAction = { action, label -> onAction(box, action, label) }
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+    }
+}
+
+@Composable
+private fun MachineCard(
+    box: Machine,
+    onPickIdle: () -> Unit,
+    onAction: (String, String) -> Unit
+) {
+    val (statusTextColor, statusBgColor) = when (box.state) {
+        "running" -> Palette.Emerald to Palette.EmeraldSoft
+        "error" -> Palette.Red to Palette.RedSoft
+        "stopped" -> Palette.TextSecondary to Palette.Inset
+        else -> Palette.Amber to Palette.AmberSoft
+    }
+
+    BentoCard(padding = PaddingValues(13.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(statusBgColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(id = R.drawable.server),
+                    contentDescription = null,
+                    tint = statusTextColor,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = box.name,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Palette.Ink,
+                        letterSpacing = (-0.2).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (box.main) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "主力机",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Palette.Accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(Palette.AccentSoft)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = box.template,
+                    fontSize = 11.sp,
+                    color = Palette.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            StatusPill(
+                label = box.label(),
+                textColor = statusTextColor,
+                bgColor = statusBgColor
+            )
+        }
+
+        Spacer(modifier = Modifier.height(11.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val memText = if (box.memory % 1024 == 0) "${box.memory / 1024} GiB" else "${box.memory} MiB"
+            SpecMiniCard(label = "处理器", value = "${box.cores} 核", modifier = Modifier.weight(1f))
+            SpecMiniCard(label = "内存", value = memText, modifier = Modifier.weight(1f))
+            SpecMiniCard(label = "磁盘", value = "${box.disk} GiB", modifier = Modifier.weight(1f))
+        }
+
+        if (box.gpu.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(7.dp))
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = Palette.MiniSurface,
+                border = BorderStroke(0.75.dp, Palette.MiniBorder)
+            ) {
+                Text(
+                    text = "GPU · ${box.gpu}",
+                    fontSize = 11.sp,
+                    color = Palette.TextSecondary,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        HorizontalDivider(thickness = 0.75.dp, color = Palette.Divider)
+        Spacer(modifier = Modifier.height(9.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "空闲休眠",
+                    fontSize = 11.sp,
+                    color = Palette.TextSecondary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                val idleText = idleLabel(box.idle)
+                if (box.editable()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Palette.MiniSurface)
+                            .border(0.75.dp, Palette.Border, RoundedCornerShape(7.dp))
+                            .clickable(onClick = onPickIdle)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "$idleText  ›",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Palette.Ink
+                        )
+                    }
+                } else {
+                    Text(
+                        text = idleText,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Palette.TextBody
+                    )
+                }
+            }
+
+            val action = box.action()
+            if (action.isNotEmpty()) {
+                val isPause = action == "suspend"
+                val buttonLabel = when (action) {
+                    "suspend" -> "暂停"
+                    "wake" -> "唤醒"
+                    "resume" -> "恢复"
+                    else -> "启动"
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                if (isPause) {
+                    OutlinedButton(
+                        onClick = { onAction(action, buttonLabel) },
+                        modifier = Modifier
+                            .height(34.dp)
+                            .widthIn(min = 82.dp),
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(1.dp, Palette.BorderStrong),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = Palette.Surface,
+                            contentColor = Palette.TextBody
+                        ),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp)
+                    ) {
+                        Text(text = buttonLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                } else {
+                    Button(
+                        onClick = { onAction(action, buttonLabel) },
+                        modifier = Modifier
+                            .height(34.dp)
+                            .widthIn(min = 82.dp),
+                        shape = RoundedCornerShape(9.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Palette.Ink,
+                            contentColor = Color.White
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp)
+                    ) {
+                        Text(text = buttonLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        }
+
+        if (box.pending) {
+            Spacer(modifier = Modifier.height(7.dp))
+            Text(
+                text = "操作进行中，请稍后刷新",
+                fontSize = 11.sp,
+                color = Palette.Amber
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpendingView(usage: JSONObject) {
+    val cost = usage.optJSONObject("cost")
+    val total = cost?.optDouble("costUSD") ?: Double.NaN
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (cost == null || !total.isFinite()) {
+            BentoCard(padding = PaddingValues(vertical = 32.dp, horizontal = 16.dp)) {
+                Text(
+                    text = "本月暂无费用数据",
+                    fontSize = 12.sp,
+                    color = Palette.TextMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            return
+        }
+
+        val allowance = cost.optDouble("allowanceUSD")
+        val remaining = cost.optDouble("creditRemainingUSD")
+        val overage = cost.optDouble("overageUSD")
+        val period = cost.optString("periodStart", "")
+        val month = if (period.length >= 7) period.substring(0, 7) else "本月"
+
+        val hasRatio = allowance > 0.0 && remaining.isFinite()
+        val usedRatio = if (hasRatio) ((1.0 - remaining / allowance).coerceIn(0.0, 1.0)).toFloat() else 0f
+        val (ratioColor, ratioBg) = when {
+            overage > 0.0 -> Palette.Red to Palette.RedSoft
+            usedRatio > 0.8f -> Palette.Amber to Palette.AmberSoft
+            else -> Palette.Accent to Palette.AccentSoft
+        }
+
+        BentoCard(padding = PaddingValues(13.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "$month · 用量费用",
+                    fontSize = 11.5.sp,
+                    color = Palette.TextSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                if (hasRatio) {
+                    StatusPill(
+                        label = String.format(Locale.US, "已用 %.1f%%", usedRatio * 100f),
+                        textColor = ratioColor,
+                        bgColor = ratioBg,
+                        showDot = false
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Row {
+                Text(
+                    text = formatMoney(total),
+                    modifier = Modifier.alignByBaseline(),
+                    style = TextStyle(
+                        fontSize = 25.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Palette.Ink,
+                        letterSpacing = (-0.5).sp,
+                        fontFeatureSettings = "tnum"
+                    )
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "USD",
+                    modifier = Modifier.alignByBaseline(),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Palette.TextMuted
+                )
+            }
+
+            if (hasRatio) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.5.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Palette.Inset)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(usedRatio.coerceAtLeast(0.01f))
+                            .height(5.5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ratioColor)
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BentoKpiTile(
+                label = "剩余额度",
+                value = formatMoney(remaining),
+                dotColor = Palette.Emerald,
+                valueColor = Palette.Emerald,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+            BentoKpiTile(
+                label = "包含额度",
+                value = formatMoney(allowance),
+                dotColor = Palette.Accent,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+            BentoKpiTile(
+                label = "超额费用",
+                value = formatMoney(overage),
+                dotColor = if (overage > 0.0) Palette.Red else Palette.TextMuted,
+                valueColor = if (overage > 0.0) Palette.Red else Palette.Ink,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+        }
+
+        BentoCard(padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+            Text(
+                text = "费用明细",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Palette.Ink
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            HorizontalDivider(thickness = 0.75.dp, color = Palette.Divider)
+
+            val keys = listOf("vcpuUSD", "memUSD", "storageUSD", "egressUSD", "gpuUSD", "macosUSD", "extraStartsUSD")
+            val labels = listOf("处理器", "内存", "存储", "出站流量", "GPU", "macOS", "额外启动")
+            val dotColors = listOf(
+                Color(0xFF2563EB),
+                Color(0xFF0EA5E9),
+                Color(0xFF8B5CF6),
+                Color(0xFF10B981),
+                Color(0xFFF59E0B),
+                Color(0xFF64748B),
+                Color(0xFFEC4899)
+            )
+            var accounted = 0.0
+            val rows = mutableListOf<Triple<String, Double, Color>>()
+            keys.forEachIndexed { idx, key ->
+                val amount = cost.optDouble(key)
+                if (amount.isFinite() && (amount != 0.0 || idx < 4)) {
+                    accounted += amount
+                    rows.add(Triple(labels[idx], amount, dotColors[idx]))
+                }
+            }
+            if (total - accounted > 0.00005) {
+                rows.add(Triple("其他用量", total - accounted, Palette.TextMuted))
+            }
+            rows.forEachIndexed { index, (label, amount, dot) ->
+                KeyValueRow(
+                    label = label,
+                    value = String.format(Locale.US, "$%.4f", amount),
+                    dotColor = dot,
+                    tabular = true
+                )
+                if (index < rows.lastIndex) {
+                    HorizontalDivider(thickness = 0.5.dp, color = Palette.Divider)
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            val rated = cost.optString("ratedUntil", "")
+            if (rated.length >= 16) {
+                Text(
+                    text = "计费截至 ${rated.substring(0, 16).replace('T', ' ')} UTC",
+                    fontSize = 10.5.sp,
+                    color = Palette.TextMuted
+                )
+            }
+            Text(
+                text = "用量费用为抵扣前金额，实际扣款以账单为准。",
+                fontSize = 10.5.sp,
+                color = Palette.TextMuted
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileView(
+    me: JSONObject,
+    availableUpdate: ReleaseInfo?,
+    checkingUpdate: Boolean,
+    updateChecked: Boolean,
+    onCheckUpdate: () -> Unit,
+    onLogout: () -> Unit
+) {
+    val mail = fieldText(me, "email", "未提供邮箱")
+    val login = fieldText(me, "login", "InstaBox 用户")
+    val name = fieldText(me, "name", login)
+    val org = me.optJSONObject("org")
+    val initial = name.substring(0, name.offsetByCodePoints(0, 1)).uppercase(Locale.ROOT)
+    val tier = fieldText(org, "tier", "—").uppercase(Locale.ROOT)
+    val orgName = fieldText(org, "name", "个人空间")
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        BentoCard(padding = PaddingValues(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(Palette.AccentSoft)
+                        .border(0.75.dp, Palette.AccentBorder, RoundedCornerShape(13.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = initial,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Palette.Accent
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = name,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Palette.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = mail,
+                        fontSize = 11.5.sp,
+                        color = Palette.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = tier,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp,
+                    color = Palette.Accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Palette.AccentSoft)
+                        .border(0.75.dp, Palette.AccentBorder, RoundedCornerShape(7.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BentoKpiTile(
+                label = "当前空间",
+                value = orgName,
+                dotColor = Palette.Accent,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+            BentoKpiTile(
+                label = "套餐等级",
+                value = tier,
+                dotColor = Palette.Emerald,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+        }
+
+        BentoCard(padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+            Text(
+                text = "账号信息",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Palette.Ink
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            HorizontalDivider(thickness = 0.75.dp, color = Palette.Divider)
+            KeyValueRow(label = "登录名", value = fieldText(me, "login", "—"))
+            HorizontalDivider(thickness = 0.5.dp, color = Palette.Divider)
+            KeyValueRow(label = "空间", value = orgName)
+            HorizontalDivider(thickness = 0.5.dp, color = Palette.Divider)
+            KeyValueRow(label = "客户端", value = "云盒管理 ${BuildConfig.VERSION_NAME}")
+            HorizontalDivider(thickness = 0.5.dp, color = Palette.Divider)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(36.dp)
+                    .clickable(enabled = !checkingUpdate, onClick = onCheckUpdate),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "检查更新",
+                    fontSize = 12.sp,
+                    color = Palette.TextSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                when {
+                    checkingUpdate -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 1.6.dp,
+                            color = Palette.Accent
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "检查中",
+                            fontSize = 11.5.sp,
+                            color = Palette.TextMuted
+                        )
+                    }
+                    availableUpdate != null -> {
+                        Text(
+                            text = "发现 v${availableUpdate.version}  ›",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Palette.Accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Palette.AccentSoft)
+                                .padding(horizontal = 7.dp, vertical = 2.5.dp)
+                        )
+                    }
+                    updateChecked -> {
+                        Text(
+                            text = "已是最新  ›",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Palette.Emerald
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = "GitHub Releases  ›",
+                            fontSize = 11.5.sp,
+                            color = Palette.TextMuted
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(2.dp))
+        LogoutOutlineButton(onClick = onLogout)
+
+        Text(
+            text = "非官方客户端 · 登录凭据仅在本机加密保存",
+            fontSize = 10.5.sp,
+            color = Palette.TextMuted,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun KeyValueRow(
+    label: String,
+    value: String,
+    dotColor: Color? = null,
+    tabular: Boolean = false
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(33.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (dotColor != null) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            color = Palette.TextSecondary,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = value,
+            style = TextStyle(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = Palette.Ink,
+                fontFeatureSettings = if (tabular) "tnum" else null
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun LogoutOutlineButton(onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp),
+        shape = RoundedCornerShape(11.dp),
+        border = BorderStroke(1.dp, Palette.RedBorder),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = Palette.Surface,
+            contentColor = Palette.Red
+        )
+    ) {
+        Text(text = "退出登录", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun IdlePickerDialog(
+    machine: Machine,
+    onDismiss: () -> Unit,
+    onPicked: (Int) -> Unit
+) {
+    val options = buildList {
+        add(0 to "不自动休眠")
+        for (min in 5..30) add(min * 60 to "$min 分钟")
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.Surface,
+        shape = RoundedCornerShape(16.dp),
+        title = {
+            Text(
+                text = "空闲休眠 · ${machine.name}",
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Palette.Ink
+            )
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 300.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                itemsIndexed(options) { _, (seconds, label) ->
+                    val selected = seconds == machine.idle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) Palette.AccentSoft else Color.Transparent)
+                            .clickable { onPicked(seconds) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(13.dp)
+                                .clip(CircleShape)
+                                .border(
+                                    width = if (selected) 3.8.dp else 1.2.dp,
+                                    color = if (selected) Palette.Accent else Palette.BorderStrong,
+                                    shape = CircleShape
+                                )
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = label,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) Palette.Accent else Palette.Ink
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = "取消", fontSize = 12.5.sp, color = Palette.TextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun ConfirmModal(
+    state: ConfirmDialogState,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.Surface,
+        shape = RoundedCornerShape(16.dp),
+        title = {
+            Text(
+                text = state.title,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Palette.Ink
+            )
+        },
+        text = {
+            Text(
+                text = state.message,
+                fontSize = 12.sp,
+                color = Palette.TextSecondary,
+                lineHeight = 18.sp
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = "取消", fontSize = 12.5.sp, color = Palette.TextSecondary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                shape = RoundedCornerShape(8.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (state.destructive) Palette.Red else Palette.Ink,
+                    contentColor = Color.White
+                ),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(text = state.confirmLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+    )
+}
+
+private fun formatFileSize(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1.0) String.format(Locale.US, "%.1f MB", mb)
+    else String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+}
+
+@Composable
+private fun UpdateModal(
+    state: UpdateDialogState,
+    onDismiss: () -> Unit,
+    onDownload: (ReleaseInfo) -> Unit,
+    onOpenBrowser: (ReleaseInfo) -> Unit,
+    onRequestPermission: (File) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.Surface,
+        shape = RoundedCornerShape(16.dp),
+        title = {
+            when (state) {
+                is UpdateDialogState.Available -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "发现新版本",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Palette.Ink,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatusPill(
+                            label = "v${state.release.version}",
+                            textColor = Palette.Accent,
+                            bgColor = Palette.AccentSoft,
+                            showDot = false
+                        )
+                    }
+                }
+                is UpdateDialogState.Downloading -> {
+                    Text(
+                        text = "正在下载 v${state.release.version}",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Palette.Ink
+                    )
+                }
+                is UpdateDialogState.NeedPermission -> {
+                    Text(
+                        text = "需要安装权限",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Palette.Ink
+                    )
+                }
+                is UpdateDialogState.Error -> {
+                    Text(
+                        text = "更新失败",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Palette.Ink
+                    )
+                }
+            }
+        },
+        text = {
+            when (state) {
+                is UpdateDialogState.Available -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val sizeText = formatFileSize(state.release.sizeBytes)
+                        Text(
+                            text = buildString {
+                                append("当前 v${BuildConfig.VERSION_NAME} → 最新 v${state.release.version}")
+                                if (sizeText.isNotEmpty()) append(" · $sizeText")
+                            },
+                            fontSize = 11.5.sp,
+                            color = Palette.TextSecondary
+                        )
+                        if (state.release.notes.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Palette.MiniSurface,
+                                border = BorderStroke(0.75.dp, Palette.MiniBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 180.dp)
+                            ) {
+                                Text(
+                                    text = state.release.notes,
+                                    fontSize = 11.5.sp,
+                                    color = Palette.TextBody,
+                                    lineHeight = 17.sp,
+                                    modifier = Modifier
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                is UpdateDialogState.Downloading -> {
+                    val ratio = if (state.total > 0L) {
+                        (state.downloaded.toFloat() / state.total.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Palette.Inset)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(ratio.coerceAtLeast(0.04f))
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Palette.Accent)
+                            )
+                        }
+                        val detail = if (state.total > 0L) {
+                            "${(ratio * 100).toInt()}%  ·  ${formatFileSize(state.downloaded)} / ${formatFileSize(state.total)}"
+                        } else {
+                            formatFileSize(state.downloaded).ifEmpty { "连接中..." }
+                        }
+                        Text(
+                            text = detail,
+                            style = TextStyle(
+                                fontSize = 11.5.sp,
+                                color = Palette.TextSecondary,
+                                fontFeatureSettings = "tnum"
+                            )
+                        )
+                    }
+                }
+                is UpdateDialogState.NeedPermission -> {
+                    Text(
+                        text = "安装包已下载完成。请在系统设置中开启「允许来自此来源的应用」，返回后将自动继续安装。",
+                        fontSize = 12.sp,
+                        color = Palette.TextSecondary,
+                        lineHeight = 18.sp
+                    )
+                }
+                is UpdateDialogState.Error -> {
+                    Text(
+                        text = state.message,
+                        fontSize = 12.sp,
+                        color = Palette.Red,
+                        lineHeight = 18.sp
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            when (state) {
+                is UpdateDialogState.Available -> {
+                    Row {
+                        TextButton(onClick = { onOpenBrowser(state.release) }) {
+                            Text(text = "浏览器", fontSize = 12.sp, color = Palette.TextSecondary)
+                        }
+                        TextButton(onClick = onDismiss) {
+                            Text(text = "稍后", fontSize = 12.sp, color = Palette.TextSecondary)
+                        }
+                    }
+                }
+                is UpdateDialogState.Downloading -> {
+                    TextButton(onClick = onDismiss) {
+                        Text(text = "取消", fontSize = 12.5.sp, color = Palette.TextSecondary)
+                    }
+                }
+                is UpdateDialogState.NeedPermission -> {
+                    TextButton(onClick = onDismiss) {
+                        Text(text = "取消", fontSize = 12.5.sp, color = Palette.TextSecondary)
+                    }
+                }
+                is UpdateDialogState.Error -> {
+                    TextButton(onClick = { onOpenBrowser(state.release) }) {
+                        Text(text = "浏览器下载", fontSize = 12.sp, color = Palette.TextSecondary)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when (state) {
+                is UpdateDialogState.Available -> {
+                    Button(
+                        onClick = { onDownload(state.release) },
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Palette.Ink,
+                            contentColor = Color.White
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(text = "立即更新", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                is UpdateDialogState.Downloading -> {}
+                is UpdateDialogState.NeedPermission -> {
+                    Button(
+                        onClick = { onRequestPermission(state.file) },
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Palette.Ink,
+                            contentColor = Color.White
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(text = "去开启权限", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                is UpdateDialogState.Error -> {
+                    Button(
+                        onClick = { onDownload(state.release) },
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Palette.Ink,
+                            contentColor = Color.White
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(text = "重试", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        }
+    )
+}

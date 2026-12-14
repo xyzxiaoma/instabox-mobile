@@ -1,13 +1,13 @@
 """Run on a disposable Android worker. Only the temporary copy connects to a loopback fixture."""
-import json, re, shutil, subprocess, tempfile, threading, time
+import hashlib, json, re, shutil, subprocess, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from xml.etree import ElementTree
 
 root = Path(__file__).resolve().parents[1]
-svg = ElementTree.parse(root/'docs/favicon.svg').find('{http://www.w3.org/2000/svg}path')
-logo = ElementTree.parse(root/'res/drawable/icon.xml').find('group/path')
-assert svg.get('d') == logo.get('{http://schemas.android.com/apk/res/android}pathData')
+svg_paths = [el.get('d') for el in ElementTree.parse(root/'docs/favicon.svg').findall('{http://www.w3.org/2000/svg}path')]
+logo_paths = [el.get('{http://schemas.android.com/apk/res/android}pathData') for el in ElementTree.parse(root/'app/src/main/res/drawable/icon.xml').findall('path')]
+assert svg_paths and svg_paths == logo_paths, (svg_paths, logo_paths)
 def machine(i, name, state, automatic=False):
     return dict(id='m_'+str(i), name=name, state=state, template=dict(id='agent-browser'),
                 autoSuspendAfterSeconds=300, autoSuspendedAt="2026-12-14T00:00:00Z" if automatic else None,
@@ -15,6 +15,9 @@ def machine(i, name, state, automatic=False):
 main = machine(1, 'cloud-main','suspended', True)
 other = machine(2,'dev-02','stopped')
 changes = []
+update_state = dict(checks=0, downloaded=False, advertise_new=False)
+fake_apk = b'PK\x03\x04' + b'boxmanager-update-fixture' * 1024
+fake_sha256 = hashlib.sha256(fake_apk).hexdigest()
 
 class Fixture(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -25,6 +28,29 @@ class Fixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def do_GET(self):
+        if self.path == '/releases/latest':
+            update_state['checks'] += 1
+            if not update_state['advertise_new']:
+                return self.reply(dict(tag_name='v1.3', name='云盒管理 1.3', body='', html_url=f'http://127.0.0.1:{port}/releases/tag/v1.3', assets=[]))
+            return self.reply(dict(
+                tag_name='v9.9',
+                name='云盒管理 9.9 · Android',
+                body='测试自动更新内容：修复细节并支持 GitHub Releases 增量升级。',
+                html_url=f'http://127.0.0.1:{port}/releases/tag/v9.9',
+                assets=[dict(
+                    name='BoxManager-9.9.apk',
+                    size=len(fake_apk),
+                    digest='sha256:' + fake_sha256,
+                    browser_download_url=f'http://127.0.0.1:{port}/releases/download/v9.9/BoxManager-9.9.apk'
+                )]
+            ))
+        if self.path == '/releases/download/v9.9/BoxManager-9.9.apk':
+            update_state['downloaded'] = True
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(fake_apk)))
+            self.end_headers()
+            self.wfile.write(fake_apk)
+            return
         if self.path == '/v1/usage':
             return self.reply(dict(cost=dict(periodStart='2026-12-01T00:00:00Z',
                     ratedUntil='2026-12-14T10:00:00Z', costUSD=2.48, allowanceUSD=12,
@@ -63,7 +89,7 @@ def screen():
     adb('shell','uiautomator','dump','/sdcard/screen.xml')
     return ElementTree.fromstring(adb('exec-out','cat','/sdcard/screen.xml'))
 def find(title, tap=True):
-    for _ in range(4):
+    for _ in range(8):
         ui=screen()
         for item in ui.iter('node'):
             if item.get('text','').strip()==title:
@@ -72,22 +98,37 @@ def find(title, tap=True):
                     adb('shell','input','tap',(x+X)//2,(y+Y)//2)
                     time.sleep(.45)
                 return
+        time.sleep(.4)
     raise AssertionError((title,[i.get('text') for i in ui.iter('node') if i.get('text')]))
 server=ThreadingHTTPServer(('127.0.0.1',0),Fixture)
 port=server.server_port
 threading.Thread(target=server.serve_forever,daemon=True).start()
 with tempfile.TemporaryDirectory() as tmp:
     work=Path(tmp)/'app'
-    shutil.copytree(root,work,ignore=shutil.ignore_patterns('out'))
-    for name,old,new in [('Api.java','https://api.instabox.sh',f'http://127.0.0.1:{port}'),
-                         ('AndroidManifest.xml','usesCleartextTraffic="false"','usesCleartextTraffic="true"')]:
+    shutil.copytree(root,work,ignore=shutil.ignore_patterns('out','.git','.gradle','build','app/build'))
+    for name,old,new in [('app/src/main/java/me/cloudmain/boxmanager/Api.java','https://api.instabox.sh',f'http://127.0.0.1:{port}'),
+                         ('app/src/main/java/me/cloudmain/boxmanager/Updater.kt','https://api.github.com/repos/xyzxiaoma/instabox-mobile/releases/latest',f'http://127.0.0.1:{port}/releases/latest'),
+                         ('app/src/main/AndroidManifest.xml','usesCleartextTraffic="false"','usesCleartextTraffic="true"')]:
         f=work/name
         assert old in f.read_text()
         f.write_text(f.read_text().replace(old,new))
-    subprocess.run(['bash','build.sh'],cwd=work,check=True)
+    import os
+    env=os.environ.copy()
+    signing=Path(env.get('SIGNING_DIR', str(Path.home()/'box-manager-signing')))
+    if not (signing/'release.p12').exists():
+        signing=Path(tmp)/'signing'
+        signing.mkdir()
+        (signing/'pass').write_text('smoketest\n')
+        subprocess.run(['keytool','-genkeypair','-v','-keystore',str(signing/'release.p12'),
+                        '-storetype','PKCS12','-storepass','smoketest','-keypass','smoketest',
+                        '-alias','smoke','-keyalg','RSA','-keysize','2048','-validity','30',
+                        '-dname','CN=BoxManager Smoke'],check=True)
+        env['SIGNING_DIR']=str(signing)
+    subprocess.run(['bash','build.sh'],cwd=work,env=env,check=True)
     adb('reverse',f'tcp:{port}',f'tcp:{port}')
-    adb('install','--no-incremental','-r',work/'out/BoxManager.apk')
     package='me.cloudmain.boxmanager'
+    subprocess.run(['adb','uninstall',package],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    adb('install','--no-incremental','-r',work/'out/BoxManager.apk')
     adb('shell','pm','clear',package)
     def launch(): adb('shell','am','start','-W','-n',package+'/.MainActivity')
     launch()
@@ -105,6 +146,14 @@ with tempfile.TemporaryDirectory() as tmp:
     find('PRO',False)
     find('demo@example.com',False)
     (root.parent/'profile-demo.png').write_bytes(adb('exec-out','screencap','-p'))
+    update_state['advertise_new'] = True
+    find('检查更新')
+    find('发现新版本',False)
+    find('立即更新')
+    find('去开启权限',False)
+    assert update_state['downloaded'], 'APK was not downloaded'
+    find('取消')
+    update_state['advertise_new'] = False
     find('云服务器')
     find('唤醒')
     find('暂停')
@@ -128,4 +177,4 @@ with tempfile.TemporaryDirectory() as tmp:
     find('退出登录')
     find('退出')
     find('使用 InstaBox 登录',False)
-    print('PASS: pagination, wake, cancel, suspend, resume, idle, start, session, logout')
+    print('PASS: pagination, wake, cancel, suspend, resume, idle, start, update, session, logout')

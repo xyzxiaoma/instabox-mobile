@@ -1,0 +1,16 @@
+<resources>
+    <color name="canvas">#F7F8FA</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="launcher_bg">#F8FAFC</color>
+    <color name="ink">#0F172A</color>
+    <color name="accent">#2563EB</color>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/canvas</item>
+        <item name="android:statusBarColor">@color/surface</item>
+        <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:textColor">@color/ink</item>
+        <item name="android:fontFamily">sans-serif</item>
+    </style>
+</resources>

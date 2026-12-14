@@ -1,6 +1,6 @@
 # <img src="docs/favicon.svg" width="32" alt=""> 云盒管理
 
-个人使用的非官方 InstaBox 安卓客户端，支持 Android 8.0 及以上。只申请联网权限。
+个人使用的非官方 InstaBox 安卓客户端，支持 Android 8.0 及以上。申请联网与应用内更新安装权限。
 
 <p>
   <img src="docs/login.png" width="24%" alt="登录">
@@ -9,17 +9,17 @@
   <img src="docs/profile.png" width="24%" alt="个人中心">
 </p>
 
-以上为 Android 14 模拟器截图，使用演示数据。应用图标沿用提供的 [InstaBox SVG](docs/favicon.svg)，客户端由个人维护。
+以上为 Android 14 模拟器截图，使用演示数据。应用图标采用重新设计的 [云盒几何标识](docs/favicon.svg)，界面基于 Jetpack Compose + Material 3 白色系重构，客户端由个人维护。
 
 ## 三个页面
 
 - **云服务器** 显示机器状态和资源规格，名为 `cloud-main` 的机器置顶。可直接唤醒、启动、暂停、恢复和修改空闲休眠时间。
 - **花费** 读取 `GET /v1/usage`。显示个人空间本月用量费用、包含额度、剩余额度、超额费用和分项明细。以官方 UTC 账期为准，计费数据可能滞后。用量费用是额度抵扣前的数值，实际扣款以官方账单为准。
-- **个人中心** 读取 `GET /v1/me`，显示账号、空间和套餐，提供本机退出登录入口。
+- **个人中心** 读取 `GET /v1/me`，显示账号、空间和套餐，提供 GitHub Releases 自动检查更新（应用内下载、SHA-256 校验并调起系统安装器）与本机退出登录入口。
 
 ## 第一次使用
 
-安装 `BoxManager-1.2.apk`，点击“使用 InstaBox 登录”，再点“打开官方授权页”。核对设备码和账号，确认授权后切回应用，等待几秒。退出会清除本机登录凭据，不会让其他设备退出。
+安装 `BoxManager-1.3.apk`，点击“使用 InstaBox 登录”，再点“打开官方授权页”。核对设备码和账号，确认授权后切回应用，等待几秒。退出会清除本机登录凭据，不会让其他设备退出。
 
 应用直连官方 API，使用设备授权和会话续期。登录权限与官方 CLI 会话相同。凭据由 Android Keystore 中的密钥加密。请只在本人信任的手机上授权。手机丢失时，应在账号侧撤销访问。
 
@@ -33,6 +33,6 @@
 
 ## 构建与验证
 
-使用临时 InstaBox Android 模板，在源码目录运行 `bash build.sh`。需要 JDK 21 和 Android SDK 35。默认平台路径为 `$HOME/sdk/android-35/android.jar`，构建工具目录为 `$HOME/sdk/android-15`，可通过 SDK_DIR、BUILD_TOOLS 调整。SIGNING_DIR 指向独立的签名目录，包含 release.p12 和 pass，不放在项目中。输出为 out/BoxManager.apk。
+使用临时 InstaBox Android 模板，在源码目录运行 `bash build.sh`。需要 JDK 21、Gradle 8.7+ 和 Android SDK 34（模板默认位于 `/opt/android-sdk`）。`SIGNING_DIR` 指向独立的签名目录，包含 `release.p12` 和 `pass`，不放在项目中。输出为 `out/BoxManager.apk`。
 
 仅在一次性 Android 模拟器上运行 `python3 tests/smoke.py`。脚本会清除模拟器上本应用的数据，重新安装使用本机模拟接口的测试版本。测试使用独立临时目录，正式 APK 保持直连官方 HTTPS 接口。
