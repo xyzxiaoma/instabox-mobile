@@ -16,6 +16,8 @@ def machine(i, name, state, automatic=False):
 main = machine(1, 'cloud-main','suspended', True)
 other = machine(2,'dev-02','stopped')
 changes = []
+finish_pause = threading.Event()
+deletion = dict(id='op_delete',machineId=other['id'],type='delete',state='running')
 monitor = []
 update_state = dict(checks=0, downloaded=False, advertise_new=False)
 auth_state = dict(polls=0)
@@ -31,6 +33,10 @@ class Fixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def do_GET(self):
+        if self.path == '/v1/operations/op_delete':
+            other.update(state='deleted')
+            deletion.update(state='succeeded')
+            return self.reply(deletion)
         if self.path.endswith('/metrics'):
             monitor.append(self.path)
             if self.path == '/v1/machines/m_2/metrics':
@@ -83,8 +89,13 @@ class Fixture(BaseHTTPRequestHandler):
                     org=dict(name='个人空间',tier='pro'), alwaysOnAllowed=True))
         if '?' in self.path:
             if 'cursor=' in self.path: return self.reply(dict(machines=[main],nextCursor=None))
-            return self.reply(dict(machines=[other],nextCursor='next'))
+            return self.reply(dict(machines=[] if other['state']=='deleted' else [other],nextCursor='next'))
         self.reply(main if self.path.endswith('m_1') else other)
+    def do_DELETE(self):
+        assert self.path == '/v1/machines/m_2'
+        assert self.headers.get('Idempotency-Key') and self.headers.get('X-Confirm-Delete') == 'm_2'
+        changes.append((other['name'],'delete'))
+        self.reply(deletion,202)
     def do_POST(self):
         body=json.loads(self.rfile.read(int(self.headers.get('Content-Length',0))) or b'{}')
         if self.path.endswith('/device'):
@@ -103,6 +114,7 @@ class Fixture(BaseHTTPRequestHandler):
             action='idle'
         else:
             assert action in ('wake','suspend','resume','start')
+            if action=='suspend': assert finish_pause.wait(18)
             box.update(state='suspended' if action=='suspend' else 'running',autoSuspendedAt=None)
         changes.append((box['name'],action))
         self.reply({})
@@ -206,6 +218,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert changes==[('cloud-main','wake')]
     find('暂停')
     find('确认暂停')
+    find('暂停中',False)
+    labels = [i.get('text') for i in screen().iter('node')]
+    assert 'cloud-main' in labels and 'dev-02' in labels and labels.count('删除') == 1, labels
+    (root.parent/'pause-demo.png').write_bytes(adb('exec-out','screencap','-p'))
+    finish_pause.set()
     find('恢复')
     find('5 分钟  ›')
     find('6 分钟')
@@ -213,8 +230,16 @@ with tempfile.TemporaryDirectory() as tmp:
     find('6 分钟  ›',False)
     adb('shell','input','swipe',350,1000,350,250,400)
     find('启动')
-    find('暂停',False)
+    find('运行中 2  ·  待机 0  ·  共 2 台',False)
+    find('删除')
+    find('删除 dev-02？',False)
+    find('取消')
     assert changes==[('cloud-main',x) for x in ('wake','suspend','resume','idle')]+[('dev-02','start')]
+    find('删除')
+    find('确认删除')
+    find('运行中 1  ·  待机 0  ·  共 1 台',False)
+    assert changes.count(('dev-02','delete')) == 1 and other['state']=='deleted'
+    assert all(i.get('text') not in ('dev-02','删除') for i in screen().iter('node'))
     adb('shell','am','force-stop',package)
     launch()
     find('6 分钟  ›',False)
@@ -222,4 +247,4 @@ with tempfile.TemporaryDirectory() as tmp:
     find('退出登录')
     find('退出')
     find('使用 InstaBox 登录',False)
-    print('PASS: pagination, historical/empty/running metrics, back, wake, cancel, suspend, resume, idle, start, update, session, logout')
+    print('PASS: pagination, metrics, back, wake, cancel, inline suspend, resume, idle, start, protected main, delete, update, session, logout')

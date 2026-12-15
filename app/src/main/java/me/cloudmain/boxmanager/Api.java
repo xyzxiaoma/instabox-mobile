@@ -31,6 +31,7 @@ final class Api {
                 case "machine_cooldown": return "机器处于冷却期，请稍后重试";
                 case "metrics_unavailable": return "监控服务暂不可用，请稍后刷新";
                 case "operation_conflict": return "机器正在执行其他操作，请稍后刷新";
+                case "delete_failed": return "删除失败，请刷新查看机器状态";
                 case "spec_not_allowed": return "当前套餐不支持这个设置";
                 case "changed": return "机器状态已变化，请刷新后再操作";
                 case "pending": return "操作结果尚未确认，请稍后刷新";
@@ -54,6 +55,7 @@ final class Api {
             c.setRequestProperty("User-Agent", "InstaBox-Android/" + BuildConfig.VERSION_NAME);
             if (token != null) c.setRequestProperty("Authorization", "Bearer " + token);
             if (!method.equals("GET")) c.setRequestProperty("Idempotency-Key", key);
+            if (method.equals("DELETE")) c.setRequestProperty("X-Confirm-Delete", path.substring(path.lastIndexOf('/') + 1));
             if (body != null) {
                 c.setDoOutput(true);
                 c.setRequestProperty("Content-Type", "application/json");
@@ -135,13 +137,35 @@ final class Api {
         return boxes;
     }
 
-    void change(Machine box, String action, int seconds) throws Exception {
+    private Machine delete(Machine box) throws Exception {
+        JSONObject operation = call("DELETE", "/machines/" + box.id, null);
+        String id = operation.getString("id");
+        long deadline = SystemClock.elapsedRealtime() + 65000;
+        while (id.matches("[a-zA-Z0-9_-]+") && id.equals(operation.getString("id"))
+                && box.id.equals(operation.getString("machineId")) && "delete".equals(operation.getString("type"))) {
+            switch (operation.getString("state")) {
+                case "succeeded": return operation.isNull("scheduledAt") ? null : machine(box);
+                case "failed": throw new Failure(409, "delete_failed");
+            }
+            if (SystemClock.elapsedRealtime() >= deadline) break;
+            Thread.sleep(2000);
+            operation = call("GET", "/operations/" + id, null);
+        }
+        throw new Failure(409, "pending");
+    }
+
+    Machine change(Machine box, String action, int seconds) throws Exception {
         String path = "/machines/" + box.id;
         Machine current = machine(box);
+        if (!current.name.equals(box.name)) throw new Failure(409, "changed");
+        if (action.equals("delete")) {
+            if (!box.deletable() || !current.deletable() || !current.state.equals(box.state))
+                throw new Failure(409, "changed");
+            return delete(current);
+        }
         boolean idle = action.equals("idle");
-        if (!current.name.equals(box.name) ||
-                (idle ? !current.editable() || current.idle != box.idle :
-                action.isEmpty() || !action.equals(current.action()))) throw new Failure(409, "changed");
+        if (idle ? !current.editable() || current.idle != box.idle :
+                action.isEmpty() || !action.equals(current.action())) throw new Failure(409, "changed");
         if (idle) {
             if (seconds != 0 && (seconds < 300 || seconds > 1800 || seconds % 60 != 0))
                 throw new IllegalArgumentException();
@@ -152,8 +176,8 @@ final class Api {
         String target = action.equals("suspend") ? "suspended" : "running";
         long deadline = SystemClock.elapsedRealtime() + 65000;
         do {
-            Machine next = new Machine(call("GET", path, null));
-            if (!next.pending && (idle ? next.idle == seconds : next.state.equals(target))) return;
+            Machine next = machine(box);
+            if (!next.pending && (idle ? next.idle == seconds : next.state.equals(target))) return next;
             if (next.state.equals("error")) break;
             Thread.sleep(2000);
         } while (SystemClock.elapsedRealtime() < deadline);

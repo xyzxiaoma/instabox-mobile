@@ -12,7 +12,7 @@ final class Machine {
         id = box.getString("id");
         if (!id.matches("m_[a-zA-Z0-9_-]+")) throw new JSONException("Unexpected machine ID");
         name = box.getString("name");
-        main = name.equals("cloud-main");
+        main = name.equals("cloud-main") || id.equals("m_agrhesybmmdaercwrtl2wrnf7y");
         state = box.getString("state");
         template = box.getJSONObject("template").getString("id");
         mac = !box.isNull("lease") || template.startsWith("macos");
@@ -56,5 +56,10 @@ final class Machine {
     boolean editable() {
         return !free && !mac && !pending &&
                 (state.equals("running") || state.equals("suspended") || state.equals("stopped"));
+    }
+
+    boolean deletable() {
+        return !main && !pending && (state.equals("running") || state.equals("suspended")
+                || state.equals("stopped") || state.equals("error"));
     }
 }

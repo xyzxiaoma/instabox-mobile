@@ -63,6 +63,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -170,6 +171,7 @@ class MainActivity : ComponentActivity() {
     private var activeTab by mutableIntStateOf(0)
     private var signedIn by mutableStateOf(false)
     private var busy by mutableStateOf(false)
+    private val machineProgress = mutableStateMapOf<String, String>()
     private var screen by mutableStateOf<ScreenState>(ScreenState.Loading("正在连接", false))
     private var confirmDialog by mutableStateOf<ConfirmDialogState?>(null)
     private var idlePickerMachine by mutableStateOf<Machine?>(null)
@@ -220,7 +222,7 @@ class MainActivity : ComponentActivity() {
         if (authState != null) {
             val current = authState!!
             startAuthPolling(immediate = current.openedBrowser)
-        } else if (!busy && signedIn && (screen as? ScreenState.Servers)?.selected == null &&
+        } else if (!busy && signedIn && machineProgress.isEmpty() && (screen as? ScreenState.Servers)?.selected == null &&
             SystemClock.elapsedRealtime() - lastRefresh > 15_000L) {
             refresh()
         }
@@ -409,24 +411,53 @@ class MainActivity : ComponentActivity() {
             2 -> runTask("正在读取账号信息", true, { api.profile() }) { me ->
                 screen = ScreenState.Profile(me)
             }
-            else -> runTask("正在读取机器状态", true, { api.list() }) { boxes ->
-                val time = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date())
-                screen = ScreenState.Servers(boxes, time)
+            else -> {
+                val pending = machineProgress.keys.toList()
+                runTask("正在读取机器状态", true, { api.list() }) { boxes ->
+                    // A change may have finished after its page was read.
+                    if (pending.any { it !in machineProgress }) {
+                        refresh()
+                    } else {
+                        val time = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date())
+                        screen = ScreenState.Servers(boxes, time)
+                    }
+                }
             }
         }
     }
 
     private fun changeMachine(box: Machine, action: String, seconds: Int, loadingText: String) {
-        runTask(loadingText, true, {
-            api.change(box, action, seconds)
-            api.list()
-        }) { boxes ->
-            val time = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date())
-            screen = ScreenState.Servers(boxes, time)
+        if (box.id in machineProgress || screen !is ScreenState.Servers) return
+        machineProgress[box.id] = loadingText
+        lifecycleScope.launch {
+            try {
+                val latest = withContext(Dispatchers.IO) { api.change(box, action, seconds) }
+                if (action == "delete" && latest != null) {
+                    Toast.makeText(this@MainActivity, "${box.name} 已安排在最低租期结束时删除", Toast.LENGTH_LONG).show()
+                }
+                val current = screen as? ScreenState.Servers ?: return@launch
+                screen = current.copy(
+                    boxes = current.boxes.mapNotNull { if (it.id == box.id) latest else it },
+                    updatedAt = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date())
+                )
+                lastRefresh = SystemClock.elapsedRealtime()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = errorMessage(e)
+                if (e is Api.Failure && e.status == 401) showLogin(message)
+                else Toast.makeText(this@MainActivity, "${box.name} · $message", Toast.LENGTH_LONG).show()
+            } finally {
+                machineProgress.remove(box.id)
+            }
         }
     }
 
     private fun logout() {
+        if (machineProgress.isNotEmpty()) {
+            Toast.makeText(this, "请等待机器操作完成后再退出", Toast.LENGTH_SHORT).show()
+            return
+        }
         confirmDialog = ConfirmDialogState(
             title = "退出登录",
             message = "删除保存在这台手机上的登录凭据，不会影响其他设备。",
@@ -457,6 +488,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val result = withContext(Dispatchers.IO) { action() }
                 busy = false
+                if (keepSignedIn && !signedIn) return@launch
                 lastRefresh = SystemClock.elapsedRealtime()
                 onDone(result)
             } catch (e: CancellationException) {
@@ -653,22 +685,30 @@ class MainActivity : ComponentActivity() {
                     is ScreenState.Loading -> LoadingView(message = current.message)
                     is ScreenState.Servers -> ServersView(
                         boxes = current.boxes,
+                        progress = machineProgress,
                         updatedAt = current.updatedAt,
                         scroll = serverScroll,
                         onOpenDetails = { screen = current.copy(selected = it) },
                         onPickIdle = { idlePickerMachine = it },
                         onAction = { box, action, label ->
-                            val execute = { changeMachine(box, action, 0, "正在$label ${box.name}") }
-                            if (action == "suspend") {
-                                confirmDialog = ConfirmDialogState(
+                            val execute = { changeMachine(box, action, 0, "${label}中") }
+                            when (action) {
+                                "delete" -> confirmDialog = ConfirmDialogState(
+                                    title = "删除 ${box.name}？",
+                                    message = "这台服务器和磁盘上的所有数据将永久删除，无法恢复。" +
+                                        if (box.mac) "如仍在最低租期内，将在租期结束时删除。" else "",
+                                    confirmLabel = "确认删除",
+                                    destructive = true,
+                                    onConfirm = execute
+                                )
+                                "suspend" -> confirmDialog = ConfirmDialogState(
                                     title = "暂停 ${box.name}？",
                                     message = "运行中的任务将会暂停，连接会断开。手动暂停后需要手动恢复。",
                                     confirmLabel = "确认暂停",
                                     destructive = true,
                                     onConfirm = execute
                                 )
-                            } else {
-                                execute()
+                                else -> execute()
                             }
                         }
                     )
@@ -714,7 +754,7 @@ class MainActivity : ComponentActivity() {
                             title = "修改 ${machine.name} 的休眠时间？",
                             message = "${idleLabel(machine.idle)}  →  ${idleLabel(seconds)}\n$note",
                             confirmLabel = "保存",
-                            onConfirm = { changeMachine(machine, "idle", seconds, "正在更新休眠时间") }
+                            onConfirm = { changeMachine(machine, "idle", seconds, "保存中") }
                         )
                     }
                 }
@@ -1371,6 +1411,7 @@ private fun ErrorView(
 @Composable
 private fun ServersView(
     boxes: List<Machine>,
+    progress: Map<String, String>,
     updatedAt: String,
     scroll: ScrollState,
     onOpenDetails: (Machine) -> Unit,
@@ -1434,6 +1475,7 @@ private fun ServersView(
             boxes.forEach { box ->
                 MachineItem(
                     box = box,
+                    progress = progress[box.id],
                     onOpenDetails = { onOpenDetails(box) },
                     onPickIdle = { onPickIdle(box) },
                     onAction = { action, label -> onAction(box, action, label) }
@@ -1454,11 +1496,13 @@ internal fun Machine.statusColor() = when (state) {
 @Composable
 private fun MachineItem(
     box: Machine,
+    progress: String?,
     onOpenDetails: () -> Unit,
     onPickIdle: () -> Unit,
     onAction: (String, String) -> Unit
 ) {
-    val statusColor = box.statusColor()
+    val enabled = progress == null
+    val statusColor = if (enabled) box.statusColor() else Palette.Amber
     val memText = if (box.memory % 1024 == 0) "${box.memory / 1024} GiB" else "${box.memory} MiB"
     val specLine = buildString {
         append("${box.cores} 核 · $memText · ${box.disk} GiB")
@@ -1471,6 +1515,7 @@ private fun MachineItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(
+                    enabled = enabled,
                     role = Role.Button,
                     onClickLabel = "查看 ${box.name} 详情",
                     onClick = onOpenDetails
@@ -1518,8 +1563,12 @@ private fun MachineItem(
                     }
                 }
                 Spacer(modifier = Modifier.width(10.dp))
+                if (!enabled) {
+                    CircularProgressIndicator(Modifier.size(12.dp), color = statusColor, strokeWidth = 1.5.dp)
+                    Spacer(Modifier.width(5.dp))
+                }
                 Text(
-                    text = box.label(),
+                    text = progress ?: box.label(),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = statusColor
@@ -1593,7 +1642,7 @@ private fun MachineItem(
                             .clip(RoundedCornerShape(6.dp))
                             .background(Palette.Subtle)
                             .border(0.75.dp, Palette.Border, RoundedCornerShape(6.dp))
-                            .clickable(role = Role.Button, onClick = onPickIdle)
+                            .clickable(enabled = enabled, role = Role.Button, onClick = onPickIdle)
                             .padding(horizontal = 9.dp, vertical = 4.5.dp)
                     ) {
                         Text(
@@ -1613,6 +1662,18 @@ private fun MachineItem(
                 }
             }
 
+            if (box.deletable()) {
+                TextButton(
+                    onClick = { onAction("delete", "删除") },
+                    enabled = enabled,
+                    modifier = Modifier.height(34.dp).width(48.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = Palette.Red),
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Text("删除", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+
             val action = box.action()
             if (action.isNotEmpty()) {
                 val isPause = action == "suspend"
@@ -1626,6 +1687,7 @@ private fun MachineItem(
                 if (isPause) {
                     OutlinedButton(
                         onClick = { onAction(action, buttonLabel) },
+                        enabled = enabled,
                         modifier = Modifier
                             .height(34.dp)
                             .widthIn(min = 82.dp),
@@ -1642,6 +1704,7 @@ private fun MachineItem(
                 } else {
                     Button(
                         onClick = { onAction(action, buttonLabel) },
+                        enabled = enabled,
                         modifier = Modifier
                             .height(34.dp)
                             .widthIn(min = 82.dp),
