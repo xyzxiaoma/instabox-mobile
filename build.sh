@@ -17,8 +17,8 @@ unsigned="app/build/outputs/apk/release/app-release-unsigned.apk"
 aligned="out/app-aligned.apk"
 "$tools/zipalign" -f -p 4 "$unsigned" "$aligned"
 "$tools/apksigner" sign --ks "$signing/release.p12" --ks-pass "file:$signing/pass" \
-    --out out/BoxManager.apk "$aligned"
+    --out out/InstaBox.apk "$aligned"
 rm -f "$aligned"
-"$tools/apksigner" verify --verbose out/BoxManager.apk
-"$tools/aapt" dump permissions out/BoxManager.apk
-sha256sum out/BoxManager.apk
+"$tools/apksigner" verify --verbose out/InstaBox.apk
+"$tools/aapt" dump permissions out/InstaBox.apk
+sha256sum out/InstaBox.apk

@@ -66,7 +66,7 @@ internal object Updater {
             readTimeout = 12_000
             requestMethod = "GET"
             setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "BoxManager-Android/${BuildConfig.VERSION_NAME}")
+            setRequestProperty("User-Agent", "InstaBox-Android/${BuildConfig.VERSION_NAME}")
         }
         try {
             val status = conn.responseCode
@@ -111,11 +111,11 @@ internal object Updater {
             return ReleaseInfo(
                 version = version,
                 tagName = tag,
-                title = json.optString("name").trim().ifEmpty { "云盒管理 $version" },
+                title = json.optString("name").trim().ifEmpty { "InstaBox $version" },
                 notes = json.optString("body").trim(),
                 htmlUrl = json.optString("html_url").trim(),
                 apkUrl = downloadUrl,
-                apkName = apkAsset.optString("name", "BoxManager-$version.apk"),
+                apkName = apkAsset.optString("name", "InstaBox-$version.apk"),
                 sizeBytes = apkAsset.optLong("size", 0L),
                 sha256 = sha256
             )
@@ -152,7 +152,7 @@ internal object Updater {
                     readTimeout = 30_000
                     requestMethod = "GET"
                     setRequestProperty("Accept", "application/octet-stream")
-                    setRequestProperty("User-Agent", "BoxManager-Android/${BuildConfig.VERSION_NAME}")
+                    setRequestProperty("User-Agent", "InstaBox-Android/${BuildConfig.VERSION_NAME}")
                 }
                 val code = c.responseCode
                 if (code in listOf(301, 302, 303, 307, 308)) {

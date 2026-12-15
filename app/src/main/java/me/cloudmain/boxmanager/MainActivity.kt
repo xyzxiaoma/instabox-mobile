@@ -10,19 +10,20 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
-import androidx.core.content.FileProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -67,10 +68,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import java.io.File
 import java.io.IOException
@@ -95,27 +96,24 @@ import kotlinx.coroutines.withContext
 import org.json.JSONException
 import org.json.JSONObject
 
-private object Palette {
-    val Canvas = Color(0xFFF5F7FA)
+internal object Palette {
+    val Canvas = Color(0xFFFFFFFF)
     val Surface = Color(0xFFFFFFFF)
-    val MiniSurface = Color(0xFFF8FAFC)
-    val Inset = Color(0xFFF1F5F9)
-    val Border = Color(0xFFE8EDF3)
-    val MiniBorder = Color(0xFFEDF1F6)
-    val BorderStrong = Color(0xFFD6DEE8)
-    val Divider = Color(0xFFF1F4F8)
-    val Shadow = Color(0x160F172A)
-    val Ink = Color(0xFF0F172A)
-    val TextBody = Color(0xFF334155)
-    val TextSecondary = Color(0xFF64748B)
-    val TextMuted = Color(0xFF94A3B8)
-    val Accent = Color(0xFF2563EB)
-    val AccentSoft = Color(0xFFEFF6FF)
-    val AccentBorder = Color(0xFFDBEAFE)
-    val Emerald = Color(0xFF059669)
-    val EmeraldSoft = Color(0xFFECFDF5)
-    val Amber = Color(0xFFD97706)
+    val Subtle = Color(0xFFF6F6F6)
+    val Inset = Color(0xFFEBEBEB)
+    val Border = Color(0xFFE6E6E6)
+    val BorderStrong = Color(0xFFD1D1D1)
+    val Divider = Color(0xFFF0F0F0)
+    val Ink = Color(0xFF0D0D0D)
+    val TextBody = Color(0xFF262626)
+    val TextSecondary = Color(0xFF666666)
+    val TextMuted = Color(0xFF999999)
+    val Emerald = Color(0xFF15803D)
+    val EmeraldSoft = Color(0xFFECFDF3)
+    val EmeraldBorder = Color(0xFFBBF7D0)
+    val Amber = Color(0xFFB45309)
     val AmberSoft = Color(0xFFFFFBEB)
+    val AmberBorder = Color(0xFFFDE68A)
     val Red = Color(0xFFDC2626)
     val RedSoft = Color(0xFFFEF2F2)
     val RedBorder = Color(0xFFFECACA)
@@ -159,7 +157,7 @@ private sealed interface ScreenState {
     data class Login(val error: String = "") : ScreenState
     data class DevicePrompt(val auth: DeviceAuthState) : ScreenState
     data class Loading(val message: String, val signedIn: Boolean) : ScreenState
-    data class Servers(val boxes: List<Machine>, val updatedAt: String) : ScreenState
+    data class Servers(val boxes: List<Machine>, val updatedAt: String, val selected: Machine? = null) : ScreenState
     data class Spending(val usage: JSONObject) : ScreenState
     data class Profile(val me: JSONObject) : ScreenState
     data class Error(val message: String, val signedIn: Boolean) : ScreenState
@@ -197,7 +195,7 @@ class MainActivity : ComponentActivity() {
         api = Api(session)
 
         setContent {
-            BoxManagerTheme {
+            InstaBoxTheme {
                 AppRoot()
             }
         }
@@ -222,7 +220,8 @@ class MainActivity : ComponentActivity() {
         if (authState != null) {
             val current = authState!!
             startAuthPolling(immediate = current.openedBrowser)
-        } else if (!busy && signedIn && SystemClock.elapsedRealtime() - lastRefresh > 15_000L) {
+        } else if (!busy && signedIn && (screen as? ScreenState.Servers)?.selected == null &&
+            SystemClock.elapsedRealtime() - lastRefresh > 15_000L) {
             refresh()
         }
     }
@@ -597,8 +596,17 @@ class MainActivity : ComponentActivity() {
             is ScreenState.Login, is ScreenState.DevicePrompt -> false
         }
 
-        Scaffold(
-            containerColor = if (current is ScreenState.Login) Palette.Surface else Palette.Canvas,
+        val serverScroll = rememberScrollState()
+        if (current is ScreenState.Servers && current.selected != null) {
+            MachineDetails(current.selected, api, lifecycle, onError = { e ->
+                val message = errorMessage(e)
+                if (e is Api.Failure && e.status == 401) showLogin(message)
+                message
+            }) { latest ->
+                screen = current.copy(selected = null, boxes = current.boxes.map { if (it.id == latest.id) latest else it })
+            }
+        } else Scaffold(
+            containerColor = Palette.Canvas,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 if (showChrome) {
@@ -607,7 +615,7 @@ class MainActivity : ComponentActivity() {
                         onRefresh = { if (!busy) refresh() }
                     )
                 } else if (current is ScreenState.DevicePrompt) {
-                    TopHeader(title = "云盒管理", onRefresh = null)
+                    TopHeader(title = "InstaBox", onRefresh = null)
                 }
             },
             bottomBar = {
@@ -646,6 +654,8 @@ class MainActivity : ComponentActivity() {
                     is ScreenState.Servers -> ServersView(
                         boxes = current.boxes,
                         updatedAt = current.updatedAt,
+                        scroll = serverScroll,
+                        onOpenDetails = { screen = current.copy(selected = it) },
                         onPickIdle = { idlePickerMachine = it },
                         onAction = { box, action, label ->
                             val execute = { changeMachine(box, action, 0, "正在$label ${box.name}") }
@@ -741,17 +751,17 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun BoxManagerTheme(content: @Composable () -> Unit) {
+private fun InstaBoxTheme(content: @Composable () -> Unit) {
     val scheme = lightColorScheme(
         primary = Palette.Ink,
         onPrimary = Color.White,
-        secondary = Palette.Accent,
+        secondary = Palette.TextBody,
         onSecondary = Color.White,
         background = Palette.Canvas,
         onBackground = Palette.Ink,
         surface = Palette.Surface,
         onSurface = Palette.Ink,
-        surfaceVariant = Palette.Inset,
+        surfaceVariant = Palette.Subtle,
         onSurfaceVariant = Palette.TextSecondary,
         outline = Palette.Border,
         error = Palette.Red
@@ -765,7 +775,7 @@ private fun tabTitle(index: Int): String = when (index) {
     else -> "云服务器"
 }
 
-private fun idleLabel(seconds: Int): String = if (seconds == 0) "不休眠" else "${seconds / 60} 分钟"
+internal fun idleLabel(seconds: Int): String = if (seconds == 0) "不休眠" else "${seconds / 60} 分钟"
 
 private fun formatMoney(amount: Double): String {
     if (!amount.isFinite()) return "—"
@@ -784,73 +794,88 @@ private fun fieldText(obj: JSONObject?, key: String, fallback: String): String {
 
 @Composable
 private fun BrandHeroMark(size: Dp, cornerRadius: Dp) {
-    val shape = RoundedCornerShape(cornerRadius)
     Surface(
-        modifier = Modifier
-            .size(size)
-            .shadow(4.dp, shape, ambientColor = Palette.Shadow, spotColor = Palette.Shadow),
-        shape = shape,
+        modifier = Modifier.size(size),
+        shape = RoundedCornerShape(cornerRadius),
         color = Palette.Surface,
         border = BorderStroke(1.dp, Palette.Border)
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
             Image(
                 painter = painterResource(id = R.drawable.icon),
-                contentDescription = "云盒管理",
-                modifier = Modifier.size(size * 0.72f)
+                contentDescription = "InstaBox",
+                modifier = Modifier.size(size * 0.64f)
             )
         }
     }
 }
 
 @Composable
+private fun SectionFrame(
+    modifier: Modifier = Modifier,
+    padding: PaddingValues = PaddingValues(0.dp),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = Palette.Surface,
+        border = BorderStroke(1.dp, Palette.Border)
+    ) {
+        Column(modifier = Modifier.padding(padding), content = content)
+    }
+}
+
+@Composable
 private fun TopHeader(title: String, onRefresh: (() -> Unit)?) {
     Surface(
-        color = Palette.Surface,
+        color = Palette.Canvas,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.statusBarsPadding()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
-                    .padding(horizontal = 16.dp),
+                    .height(52.dp)
+                    .padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.icon),
-                    contentDescription = "云盒管理",
-                    modifier = Modifier.size(23.dp)
+                    contentDescription = "InstaBox",
+                    modifier = Modifier.size(20.dp)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(9.dp))
                 Text(
                     text = title,
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Palette.Ink,
-                    letterSpacing = (-0.2).sp,
+                    letterSpacing = (-0.25).sp,
                     modifier = Modifier.weight(1f)
                 )
                 if (onRefresh != null) {
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(Palette.MiniSurface)
-                            .border(0.75.dp, Palette.Border, RoundedCornerShape(9.dp))
-                            .clickable(onClick = onRefresh),
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "刷新",
+                                onClick = onRefresh
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             painter = painterResource(id = R.drawable.refresh),
                             contentDescription = "刷新",
                             tint = Palette.TextBody,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
             }
-            HorizontalDivider(thickness = 0.75.dp, color = Palette.Border)
+            HorizontalDivider(thickness = 0.5.dp, color = Palette.Border)
         }
     }
 }
@@ -867,49 +892,45 @@ private fun BottomNavBar(
         Triple("个人中心", R.drawable.user, 2)
     )
     Surface(
-        color = Palette.Surface,
+        color = Palette.Canvas,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.navigationBarsPadding()) {
-            HorizontalDivider(thickness = 0.75.dp, color = Palette.Border)
+            HorizontalDivider(thickness = 0.5.dp, color = Palette.Border)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(56.dp)
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 tabs.forEach { (label, iconRes, idx) ->
                     val isSelected = selected == idx
-                    val tint = if (isSelected) Palette.Accent else Palette.TextMuted
+                    val tint = if (isSelected) Palette.Ink else Palette.TextMuted
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable { onSelect(idx) }
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
                         Box(
-                            modifier = Modifier
-                                .width(40.dp)
-                                .height(23.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isSelected) Palette.AccentSoft else Color.Transparent),
+                            modifier = Modifier.size(24.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 painter = painterResource(id = iconRes),
                                 contentDescription = label,
                                 tint = tint,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                             if (idx == 2 && hasUpdateBadge) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(top = 3.dp, end = 9.dp)
+                                        .padding(top = 1.dp, end = 1.dp)
                                         .size(6.dp)
                                         .clip(CircleShape)
                                         .background(Palette.Red)
@@ -919,7 +940,7 @@ private fun BottomNavBar(
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = label,
-                            fontSize = 10.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             color = tint,
                             maxLines = 1
@@ -932,246 +953,92 @@ private fun BottomNavBar(
 }
 
 @Composable
-private fun BentoCard(
-    modifier: Modifier = Modifier,
-    radius: Dp = 15.dp,
-    padding: PaddingValues = PaddingValues(14.dp),
-    content: @Composable () -> Unit
-) {
-    val shape = RoundedCornerShape(radius)
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .shadow(2.dp, shape, ambientColor = Palette.Shadow, spotColor = Palette.Shadow),
-        shape = shape,
-        color = Palette.Surface,
-        border = BorderStroke(0.75.dp, Palette.Border)
-    ) {
-        Column(modifier = Modifier.padding(padding)) {
-            content()
-        }
-    }
-}
-
-@Composable
-private fun BentoKpiTile(
-    label: String,
-    value: String,
-    dotColor: Color,
-    valueColor: Color = Palette.Ink,
-    modifier: Modifier = Modifier
-) {
-    val shape = RoundedCornerShape(13.dp)
-    Surface(
-        modifier = modifier.shadow(1.5.dp, shape, ambientColor = Palette.Shadow, spotColor = Palette.Shadow),
-        shape = shape,
-        color = Palette.Surface,
-        border = BorderStroke(0.75.dp, Palette.Border)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(5.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = label,
-                    fontSize = 10.5.sp,
-                    color = Palette.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Text(
-                text = value,
-                style = TextStyle(
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = valueColor,
-                    letterSpacing = (-0.3).sp,
-                    fontFeatureSettings = "tnum"
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun SpecMiniCard(label: String, value: String, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = Palette.MiniSurface,
-        border = BorderStroke(0.75.dp, Palette.MiniBorder)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Text(
-                text = label,
-                fontSize = 10.sp,
-                color = Palette.TextMuted,
-                maxLines = 1
-            )
-            Text(
-                text = value,
-                style = TextStyle(
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Palette.Ink,
-                    fontFeatureSettings = "tnum"
-                ),
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun StatusPill(label: String, textColor: Color, bgColor: Color, showDot: Boolean = true) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(bgColor)
-            .padding(horizontal = 7.5.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (showDot) {
-            Box(
-                modifier = Modifier
-                    .size(5.dp)
-                    .clip(CircleShape)
-                    .background(textColor)
-            )
-            Spacer(modifier = Modifier.width(4.5.dp))
-        }
-        Text(
-            text = label,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = textColor,
-            lineHeight = 13.sp
-        )
-    }
-}
-
-@Composable
 private fun LoginView(error: String, onLogin: () -> Unit) {
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFFF8FAFF), Palette.Surface, Palette.Surface)
-                )
-            )
+            .background(Palette.Canvas)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 28.dp, vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Spacer(modifier = Modifier.weight(1.15f))
-            BrandHeroMark(size = 64.dp, cornerRadius = 18.dp)
-            Spacer(modifier = Modifier.height(18.dp))
-            Text(
-                text = "云盒管理",
-                fontSize = 19.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Palette.Ink,
-                letterSpacing = (-0.3).sp
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "轻量管理 InstaBox 云服务器与用量",
-                fontSize = 12.sp,
-                color = Palette.TextSecondary,
-                textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(18.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                listOf("设备码授权", "Keystore 加密", "实时启停").forEach { tag ->
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Palette.MiniSurface,
-                        border = BorderStroke(0.75.dp, Palette.Border)
-                    ) {
-                        Text(
-                            text = tag,
-                            fontSize = 10.5.sp,
-                            color = Palette.TextSecondary,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.weight(1.45f))
-            if (error.isNotEmpty()) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 12.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    color = Palette.RedSoft,
-                    border = BorderStroke(0.75.dp, Palette.RedBorder)
-                ) {
-                    Text(
-                        text = error,
-                        fontSize = 12.sp,
-                        color = Palette.Red,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-                    )
-                }
-            }
-            Button(
-                onClick = onLogin,
+        Spacer(modifier = Modifier.weight(1.1f))
+        BrandHeroMark(size = 54.dp, cornerRadius = 14.dp)
+        Spacer(modifier = Modifier.height(20.dp))
+        Text(
+            text = "InstaBox",
+            fontSize = 23.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Palette.Ink,
+            letterSpacing = (-0.5).sp
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "管理云服务器实例、休眠策略与实时用量",
+            fontSize = 13.sp,
+            color = Palette.TextSecondary,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = "设备码授权  ·  本机 Keystore 加密",
+            fontSize = 11.5.sp,
+            color = Palette.TextMuted,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.weight(1.4f))
+        if (error.isNotEmpty()) {
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Palette.Ink,
-                    contentColor = Color.White
-                ),
-                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
+                    .padding(bottom = 14.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = Palette.RedSoft,
+                border = BorderStroke(1.dp, Palette.RedBorder)
             ) {
                 Text(
-                    text = "使用 InstaBox 登录",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium
+                    text = error,
+                    fontSize = 12.sp,
+                    color = Palette.Red,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)
                 )
             }
-            Spacer(modifier = Modifier.height(11.dp))
-            Text(
-                text = "在官方网页完成授权后，请返回此应用",
-                fontSize = 11.sp,
-                color = Palette.TextSecondary,
-                textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(22.dp))
-            Text(
-                text = "非官方客户端 · 凭据仅保存在本机",
-                fontSize = 10.5.sp,
-                color = Palette.TextMuted,
-                textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(6.dp))
         }
+        Button(
+            onClick = onLogin,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(46.dp),
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Palette.Ink,
+                contentColor = Color.White
+            ),
+            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
+        ) {
+            Text(
+                text = "使用 InstaBox 登录",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "在官方网页完成授权后，请返回此应用",
+            fontSize = 11.5.sp,
+            color = Palette.TextSecondary,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+        Text(
+            text = "非官方客户端 · 凭据仅保存在本机",
+            fontSize = 11.sp,
+            color = Palette.TextMuted,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(4.dp))
     }
 }
 
@@ -1187,11 +1054,11 @@ private fun DevicePromptView(
     val isSucceeded = auth.phase == AuthPollPhase.SUCCEEDED
     val isRetrying = auth.phase == AuthPollPhase.RETRYING
 
-    val (bannerBg, bannerBorder, bannerInk) = when {
-        isSucceeded -> Triple(Palette.EmeraldSoft, Color(0xFFA7F3D0), Palette.Emerald)
-        isRetrying -> Triple(Palette.AmberSoft, Color(0xFFFDE68A), Palette.Amber)
-        isChecking || auth.openedBrowser -> Triple(Palette.AccentSoft, Palette.AccentBorder, Palette.Accent)
-        else -> Triple(Palette.MiniSurface, Palette.Border, Palette.TextSecondary)
+    val (bannerBg, bannerInk) = when {
+        isSucceeded -> Palette.EmeraldSoft to Palette.Emerald
+        isRetrying -> Palette.AmberSoft to Palette.Amber
+        isChecking || auth.openedBrowser -> Palette.Surface to Palette.Ink
+        else -> Palette.Surface to Palette.TextSecondary
     }
     val statusText = auth.statusNote.ifEmpty {
         if (auth.openedBrowser) "已打开官方页面，授权后切回将自动登录" else "点击下方按钮前往官方页面核对授权码"
@@ -1202,71 +1069,83 @@ private fun DevicePromptView(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 18.dp)
+            .padding(horizontal = 20.dp, vertical = 22.dp)
     ) {
         Text(
             text = "确认设备授权",
-            fontSize = 17.sp,
+            fontSize = 19.sp,
             fontWeight = FontWeight.SemiBold,
-            color = Palette.Ink
+            color = Palette.Ink,
+            letterSpacing = (-0.3).sp
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = "打开官方页面并核对下方授权码，确认后切回本应用即可自动完成登录。",
-            fontSize = 12.sp,
+            fontSize = 13.sp,
             color = Palette.TextSecondary,
-            lineHeight = 18.sp
+            lineHeight = 19.sp
         )
-        Spacer(modifier = Modifier.height(14.dp))
-        BentoCard(padding = PaddingValues(vertical = 20.dp, horizontal = 16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "设备授权码",
-                    fontSize = 11.sp,
-                    color = Palette.TextMuted,
-                    modifier = Modifier.weight(1f)
-                )
-                Box(
+        Spacer(modifier = Modifier.height(18.dp))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = Palette.Subtle,
+            border = BorderStroke(1.dp, when {
+                isSucceeded -> Palette.EmeraldBorder
+                isRetrying -> Palette.AmberBorder
+                else -> Palette.Border
+            })
+        ) {
+            Column {
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(Palette.MiniSurface)
-                        .border(0.75.dp, Palette.Border, RoundedCornerShape(7.dp))
-                        .clickable(onClick = onCopyCode)
-                        .padding(horizontal = 8.dp, vertical = 3.5.dp)
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "复制授权码",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Palette.TextBody
+                        text = "设备授权码",
+                        fontSize = 11.5.sp,
+                        color = Palette.TextSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Palette.Surface)
+                            .border(1.dp, Palette.Border, RoundedCornerShape(6.dp))
+                            .clickable(role = Role.Button, onClick = onCopyCode)
+                            .padding(horizontal = 10.dp, vertical = 4.5.dp)
+                    ) {
+                        Text(
+                            text = "复制授权码",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Palette.Ink
+                        )
+                    }
+                }
+                SelectionContainer {
+                    Text(
+                        text = auth.userCode,
+                        fontSize = 27.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 3.sp,
+                        color = Palette.Ink,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
                     )
                 }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            SelectionContainer {
-                Text(
-                    text = auth.userCode,
-                    fontSize = 25.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 2.5.sp,
-                    color = Palette.Ink,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            Spacer(modifier = Modifier.height(14.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                color = bannerBg,
-                border = BorderStroke(0.75.dp, bannerBorder)
-            ) {
+                HorizontalDivider(thickness = 0.75.dp, color = Palette.Border)
                 Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(bannerBg)
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (isSucceeded) {
@@ -1286,27 +1165,27 @@ private fun DevicePromptView(
                         }
                     } else {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 1.8.dp,
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 1.7.dp,
                             color = bannerInk,
-                            trackColor = bannerBorder
+                            trackColor = Palette.Inset
                         )
                     }
-                    Spacer(modifier = Modifier.width(9.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = statusText,
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = bannerInk,
-                            lineHeight = 16.sp
+                            lineHeight = 17.sp
                         )
                         if (auth.lastCheckedAt.isNotEmpty() && !isSucceeded) {
                             Spacer(modifier = Modifier.height(1.dp))
                             Text(
                                 text = "上次检测 ${auth.lastCheckedAt}",
                                 style = TextStyle(
-                                    fontSize = 10.sp,
+                                    fontSize = 10.5.sp,
                                     color = Palette.TextMuted,
                                     fontFeatureSettings = "tnum"
                                 )
@@ -1316,19 +1195,20 @@ private fun DevicePromptView(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(16.dp))
+
+        Spacer(modifier = Modifier.height(18.dp))
         if (auth.openedBrowser) {
             Button(
                 onClick = onCheckNow,
                 enabled = !isChecking && !isSucceeded,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(42.dp),
-                shape = RoundedCornerShape(11.dp),
+                    .height(44.dp),
+                shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Palette.Ink,
                     contentColor = Color.White,
-                    disabledContainerColor = Palette.Ink.copy(alpha = 0.65f),
+                    disabledContainerColor = Palette.Ink.copy(alpha = 0.55f),
                     disabledContentColor = Color.White
                 ),
                 elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
@@ -1340,9 +1220,9 @@ private fun DevicePromptView(
                         color = Color.White
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = "正在验证授权...", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(text = "正在验证授权...", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
                 } else {
-                    Text(text = "我已完成授权，立即检查", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(text = "我已完成授权，立即检查", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
@@ -1355,30 +1235,30 @@ private fun DevicePromptView(
                     enabled = !isSucceeded,
                     modifier = Modifier
                         .weight(1f)
-                        .height(40.dp),
-                    shape = RoundedCornerShape(11.dp),
-                    border = BorderStroke(1.dp, Palette.Border),
+                        .height(42.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Palette.BorderStrong),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = Palette.Surface,
                         contentColor = Palette.TextBody
                     )
                 ) {
-                    Text(text = "重新打开授权页", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Text(text = "重新打开授权页", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
                 OutlinedButton(
                     onClick = onCancel,
                     enabled = !isSucceeded,
                     modifier = Modifier
                         .width(88.dp)
-                        .height(40.dp),
-                    shape = RoundedCornerShape(11.dp),
+                        .height(42.dp),
+                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, Palette.Border),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = Palette.Surface,
                         contentColor = Palette.TextSecondary
                     )
                 ) {
-                    Text(text = "取消", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Text(text = "取消", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             }
         } else {
@@ -1387,15 +1267,15 @@ private fun DevicePromptView(
                 enabled = !isSucceeded,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(42.dp),
-                shape = RoundedCornerShape(11.dp),
+                    .height(44.dp),
+                shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Palette.Ink,
                     contentColor = Color.White
                 ),
                 elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
             ) {
-                Text(text = "打开官方授权页", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(text = "打开官方授权页", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
             }
             Spacer(modifier = Modifier.height(10.dp))
             OutlinedButton(
@@ -1403,8 +1283,8 @@ private fun DevicePromptView(
                 enabled = !isSucceeded,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp),
-                shape = RoundedCornerShape(11.dp),
+                    .height(42.dp),
+                shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, Palette.Border),
                 colors = ButtonDefaults.outlinedButtonColors(
                     containerColor = Palette.Surface,
@@ -1425,15 +1305,15 @@ private fun LoadingView(message: String) {
         verticalArrangement = Arrangement.Center
     ) {
         CircularProgressIndicator(
-            modifier = Modifier.size(22.dp),
-            strokeWidth = 2.2.dp,
-            color = Palette.Accent,
-            trackColor = Palette.Border
+            modifier = Modifier.size(20.dp),
+            strokeWidth = 2.dp,
+            color = Palette.Ink,
+            trackColor = Palette.Inset
         )
         Spacer(modifier = Modifier.height(12.dp))
         Text(
             text = message,
-            fontSize = 12.sp,
+            fontSize = 12.5.sp,
             color = Palette.TextSecondary
         )
     }
@@ -1449,40 +1329,40 @@ private fun ErrorView(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 18.dp)
+            .padding(horizontal = 20.dp, vertical = 20.dp)
     ) {
-        BentoCard(padding = PaddingValues(16.dp)) {
+        SectionFrame(padding = PaddingValues(18.dp)) {
             Text(
                 text = "暂未确认结果",
-                fontSize = 15.sp,
+                fontSize = 15.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Palette.Ink
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = message,
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
                 color = Palette.Red,
-                lineHeight = 18.sp
+                lineHeight = 19.sp
             )
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             Button(
                 onClick = onRetry,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(38.dp),
-                shape = RoundedCornerShape(10.dp),
+                    .height(40.dp),
+                shape = RoundedCornerShape(9.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Palette.Ink,
                     contentColor = Color.White
                 ),
                 elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
             ) {
-                Text(text = "重新读取状态", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                Text(text = "重新读取状态", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
         }
         if (showLogout) {
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             LogoutOutlineButton(onClick = onLogout)
         }
     }
@@ -1492,6 +1372,8 @@ private fun ErrorView(
 private fun ServersView(
     boxes: List<Machine>,
     updatedAt: String,
+    scroll: ScrollState,
+    onOpenDetails: (Machine) -> Unit,
     onPickIdle: (Machine) -> Unit,
     onAction: (Machine, String, String) -> Unit
 ) {
@@ -1501,60 +1383,37 @@ private fun ServersView(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .verticalScroll(scroll)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            BentoKpiTile(
-                label = "运行中",
-                value = "$runningCount",
-                dotColor = if (runningCount > 0) Palette.Emerald else Palette.TextMuted,
-                valueColor = if (runningCount > 0) Palette.Emerald else Palette.Ink,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            )
-            BentoKpiTile(
-                label = "待机 / 关机",
-                value = "$standbyCount",
-                dotColor = Palette.Amber,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            )
-            BentoKpiTile(
-                label = "全部实例",
-                value = "${boxes.size}",
-                dotColor = Palette.Accent,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp, vertical = 1.dp),
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(if (runningCount > 0) Palette.Emerald else Palette.TextMuted)
+            )
+            Spacer(modifier = Modifier.width(7.dp))
             Text(
-                text = "实例列表",
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = Palette.TextSecondary,
+                text = "运行中 $runningCount  ·  待机 $standbyCount  ·  共 ${boxes.size} 台",
+                style = TextStyle(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Palette.TextSecondary,
+                    fontFeatureSettings = "tnum"
+                ),
                 modifier = Modifier.weight(1f)
             )
             Text(
                 text = "$updatedAt 更新",
                 style = TextStyle(
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     color = Palette.TextMuted,
                     fontFeatureSettings = "tnum"
                 )
@@ -1562,10 +1421,10 @@ private fun ServersView(
         }
 
         if (boxes.isEmpty()) {
-            BentoCard(padding = PaddingValues(vertical = 32.dp, horizontal = 16.dp)) {
+            SectionFrame(padding = PaddingValues(vertical = 36.dp, horizontal = 16.dp)) {
                 Text(
                     text = "当前账号下没有机器",
-                    fontSize = 12.sp,
+                    fontSize = 12.5.sp,
                     color = Palette.TextMuted,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
@@ -1573,8 +1432,9 @@ private fun ServersView(
             }
         } else {
             boxes.forEach { box ->
-                MachineCard(
+                MachineItem(
                     box = box,
+                    onOpenDetails = { onOpenDetails(box) },
                     onPickIdle = { onPickIdle(box) },
                     onAction = { action, label -> onAction(box, action, label) }
                 )
@@ -1584,114 +1444,136 @@ private fun ServersView(
     }
 }
 
+internal fun Machine.statusColor() = when (state) {
+    "running" -> Palette.Emerald
+    "error" -> Palette.Red
+    "stopped" -> Palette.TextSecondary
+    else -> Palette.Amber
+}
+
 @Composable
-private fun MachineCard(
+private fun MachineItem(
     box: Machine,
+    onOpenDetails: () -> Unit,
     onPickIdle: () -> Unit,
     onAction: (String, String) -> Unit
 ) {
-    val (statusTextColor, statusBgColor) = when (box.state) {
-        "running" -> Palette.Emerald to Palette.EmeraldSoft
-        "error" -> Palette.Red to Palette.RedSoft
-        "stopped" -> Palette.TextSecondary to Palette.Inset
-        else -> Palette.Amber to Palette.AmberSoft
+    val statusColor = box.statusColor()
+    val memText = if (box.memory % 1024 == 0) "${box.memory / 1024} GiB" else "${box.memory} MiB"
+    val specLine = buildString {
+        append("${box.cores} 核 · $memText · ${box.disk} GiB")
+        if (box.gpu.isNotEmpty()) append(" · ${box.gpu}")
+        append("  /  ${box.template}")
     }
 
-    BentoCard(padding = PaddingValues(13.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(statusBgColor),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    painter = painterResource(id = R.drawable.server),
-                    contentDescription = null,
-                    tint = statusTextColor,
-                    modifier = Modifier.size(16.dp)
+    SectionFrame {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "查看 ${box.name} 详情",
+                    onClick = onOpenDetails
                 )
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(statusColor)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = box.name,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Palette.Ink,
-                        letterSpacing = (-0.2).sp,
+                        letterSpacing = (-0.25).sp,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     if (box.main) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "主力机",
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Palette.Accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Palette.TextBody,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(Palette.AccentSoft)
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Palette.Subtle)
+                                .border(0.75.dp, Palette.Border, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.5.dp, vertical = 1.5.dp)
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(1.dp))
+                Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = box.template,
-                    fontSize = 11.sp,
-                    color = Palette.TextMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    text = box.label(),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = statusColor
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            StatusPill(
-                label = box.label(),
-                textColor = statusTextColor,
-                bgColor = statusBgColor
-            )
-        }
 
-        Spacer(modifier = Modifier.height(11.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val memText = if (box.memory % 1024 == 0) "${box.memory / 1024} GiB" else "${box.memory} MiB"
-            SpecMiniCard(label = "处理器", value = "${box.cores} 核", modifier = Modifier.weight(1f))
-            SpecMiniCard(label = "内存", value = memText, modifier = Modifier.weight(1f))
-            SpecMiniCard(label = "磁盘", value = "${box.disk} GiB", modifier = Modifier.weight(1f))
-        }
+            Spacer(modifier = Modifier.height(8.dp))
 
-        if (box.gpu.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(7.dp))
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = Palette.MiniSurface,
-                border = BorderStroke(0.75.dp, Palette.MiniBorder)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "GPU · ${box.gpu}",
-                    fontSize = 11.sp,
-                    color = Palette.TextSecondary,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    text = specLine,
+                    style = TextStyle(
+                        fontSize = 12.5.sp,
+                        color = Palette.TextSecondary,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                Spacer(modifier = Modifier.width(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Palette.Subtle)
+                        .padding(start = 8.dp, end = 5.dp, top = 3.dp, bottom = 3.dp)
+                ) {
+                    Text(
+                        text = "详情",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Palette.TextBody
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        painter = painterResource(id = R.drawable.chevron_right),
+                        contentDescription = null,
+                        tint = Palette.TextSecondary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
         HorizontalDivider(thickness = 0.75.dp, color = Palette.Divider)
-        Spacer(modifier = Modifier.height(9.dp))
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
@@ -1700,7 +1582,7 @@ private fun MachineCard(
             ) {
                 Text(
                     text = "空闲休眠",
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     color = Palette.TextSecondary
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -1708,15 +1590,15 @@ private fun MachineCard(
                 if (box.editable()) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(Palette.MiniSurface)
-                            .border(0.75.dp, Palette.Border, RoundedCornerShape(7.dp))
-                            .clickable(onClick = onPickIdle)
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Palette.Subtle)
+                            .border(0.75.dp, Palette.Border, RoundedCornerShape(6.dp))
+                            .clickable(role = Role.Button, onClick = onPickIdle)
+                            .padding(horizontal = 9.dp, vertical = 4.5.dp)
                     ) {
                         Text(
                             text = "$idleText  ›",
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = Palette.Ink
                         )
@@ -1724,7 +1606,7 @@ private fun MachineCard(
                 } else {
                     Text(
                         text = idleText,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = Palette.TextBody
                     )
@@ -1747,15 +1629,15 @@ private fun MachineCard(
                         modifier = Modifier
                             .height(34.dp)
                             .widthIn(min = 82.dp),
-                        shape = RoundedCornerShape(9.dp),
+                        shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, Palette.BorderStrong),
                         colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = Palette.Surface,
-                            contentColor = Palette.TextBody
+                            contentColor = Palette.Ink
                         ),
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp)
                     ) {
-                        Text(text = buttonLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(text = buttonLabel, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                     }
                 } else {
                     Button(
@@ -1763,7 +1645,7 @@ private fun MachineCard(
                         modifier = Modifier
                             .height(34.dp)
                             .widthIn(min = 82.dp),
-                        shape = RoundedCornerShape(9.dp),
+                        shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Palette.Ink,
                             contentColor = Color.White
@@ -1771,18 +1653,18 @@ private fun MachineCard(
                         elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp)
                     ) {
-                        Text(text = buttonLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(text = buttonLabel, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
         }
 
         if (box.pending) {
-            Spacer(modifier = Modifier.height(7.dp))
             Text(
                 text = "操作进行中，请稍后刷新",
-                fontSize = 11.sp,
-                color = Palette.Amber
+                fontSize = 11.5.sp,
+                color = Palette.Amber,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
             )
         }
     }
@@ -1796,14 +1678,14 @@ private fun SpendingView(usage: JSONObject) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         if (cost == null || !total.isFinite()) {
-            BentoCard(padding = PaddingValues(vertical = 32.dp, horizontal = 16.dp)) {
+            SectionFrame(padding = PaddingValues(vertical = 36.dp, horizontal = 16.dp)) {
                 Text(
                     text = "本月暂无费用数据",
-                    fontSize = 12.sp,
+                    fontSize = 12.5.sp,
                     color = Palette.TextMuted,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
@@ -1820,29 +1702,37 @@ private fun SpendingView(usage: JSONObject) {
 
         val hasRatio = allowance > 0.0 && remaining.isFinite()
         val usedRatio = if (hasRatio) ((1.0 - remaining / allowance).coerceIn(0.0, 1.0)).toFloat() else 0f
-        val (ratioColor, ratioBg) = when {
-            overage > 0.0 -> Palette.Red to Palette.RedSoft
-            usedRatio > 0.8f -> Palette.Amber to Palette.AmberSoft
-            else -> Palette.Accent to Palette.AccentSoft
+        val barColor = when {
+            overage > 0.0 -> Palette.Red
+            usedRatio > 0.8f -> Palette.Amber
+            else -> Palette.Ink
+        }
+        val ratioLabelColor = when {
+            overage > 0.0 -> Palette.Red
+            usedRatio > 0.8f -> Palette.Amber
+            else -> Palette.TextSecondary
         }
 
-        BentoCard(padding = PaddingValues(13.dp)) {
+        Column {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "$month · 用量费用",
-                    fontSize = 11.5.sp,
+                    fontSize = 12.5.sp,
                     color = Palette.TextSecondary,
                     modifier = Modifier.weight(1f)
                 )
                 if (hasRatio) {
-                    StatusPill(
-                        label = String.format(Locale.US, "已用 %.1f%%", usedRatio * 100f),
-                        textColor = ratioColor,
-                        bgColor = ratioBg,
-                        showDot = false
+                    Text(
+                        text = String.format(Locale.US, "已用 %.1f%%", usedRatio * 100f),
+                        style = TextStyle(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = ratioLabelColor,
+                            fontFeatureSettings = "tnum"
+                        )
                     )
                 }
             }
@@ -1853,10 +1743,10 @@ private fun SpendingView(usage: JSONObject) {
                     text = formatMoney(total),
                     modifier = Modifier.alignByBaseline(),
                     style = TextStyle(
-                        fontSize = 25.sp,
+                        fontSize = 32.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Palette.Ink,
-                        letterSpacing = (-0.5).sp,
+                        letterSpacing = (-0.9).sp,
                         fontFeatureSettings = "tnum"
                     )
                 )
@@ -1864,130 +1754,160 @@ private fun SpendingView(usage: JSONObject) {
                 Text(
                     text = "USD",
                     modifier = Modifier.alignByBaseline(),
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = Palette.TextMuted
                 )
             }
 
             if (hasRatio) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(5.5.dp)
+                        .height(4.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(Palette.Inset)
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(usedRatio.coerceAtLeast(0.01f))
-                            .height(5.5.dp)
+                            .fillMaxWidth(usedRatio.coerceAtLeast(0.015f))
+                            .height(4.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(ratioColor)
+                            .background(barColor)
                     )
                 }
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            BentoKpiTile(
-                label = "剩余额度",
-                value = formatMoney(remaining),
-                dotColor = Palette.Emerald,
-                valueColor = Palette.Emerald,
+        SectionFrame {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            )
-            BentoKpiTile(
-                label = "包含额度",
-                value = formatMoney(allowance),
-                dotColor = Palette.Accent,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            )
-            BentoKpiTile(
-                label = "超额费用",
-                value = formatMoney(overage),
-                dotColor = if (overage > 0.0) Palette.Red else Palette.TextMuted,
-                valueColor = if (overage > 0.0) Palette.Red else Palette.Ink,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            )
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+            ) {
+                MetricCell(
+                    label = "剩余额度",
+                    value = formatMoney(remaining),
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .width(0.75.dp)
+                        .fillMaxHeight()
+                        .background(Palette.Divider)
+                )
+                MetricCell(
+                    label = "包含额度",
+                    value = formatMoney(allowance),
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .width(0.75.dp)
+                        .fillMaxHeight()
+                        .background(Palette.Divider)
+                )
+                MetricCell(
+                    label = "超额费用",
+                    value = formatMoney(overage),
+                    valueColor = if (overage > 0.0) Palette.Red else Palette.Ink,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
 
-        BentoCard(padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 text = "费用明细",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Palette.Ink
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = Palette.TextSecondary,
+                modifier = Modifier.padding(horizontal = 2.dp)
             )
-            Spacer(modifier = Modifier.height(8.dp))
-            HorizontalDivider(thickness = 0.75.dp, color = Palette.Divider)
-
-            val keys = listOf("vcpuUSD", "memUSD", "storageUSD", "egressUSD", "gpuUSD", "macosUSD", "extraStartsUSD")
-            val labels = listOf("处理器", "内存", "存储", "出站流量", "GPU", "macOS", "额外启动")
-            val dotColors = listOf(
-                Color(0xFF2563EB),
-                Color(0xFF0EA5E9),
-                Color(0xFF8B5CF6),
-                Color(0xFF10B981),
-                Color(0xFFF59E0B),
-                Color(0xFF64748B),
-                Color(0xFFEC4899)
-            )
-            var accounted = 0.0
-            val rows = mutableListOf<Triple<String, Double, Color>>()
-            keys.forEachIndexed { idx, key ->
-                val amount = cost.optDouble(key)
-                if (amount.isFinite() && (amount != 0.0 || idx < 4)) {
-                    accounted += amount
-                    rows.add(Triple(labels[idx], amount, dotColors[idx]))
+            SectionFrame {
+                val keys = listOf("vcpuUSD", "memUSD", "storageUSD", "egressUSD", "gpuUSD", "macosUSD", "extraStartsUSD")
+                val labels = listOf("处理器", "内存", "存储", "出站流量", "GPU", "macOS", "额外启动")
+                var accounted = 0.0
+                val rows = mutableListOf<Pair<String, Double>>()
+                keys.forEachIndexed { idx, key ->
+                    val amount = cost.optDouble(key)
+                    if (amount.isFinite() && (amount != 0.0 || idx < 4)) {
+                        accounted += amount
+                        rows.add(labels[idx] to amount)
+                    }
                 }
-            }
-            if (total - accounted > 0.00005) {
-                rows.add(Triple("其他用量", total - accounted, Palette.TextMuted))
-            }
-            rows.forEachIndexed { index, (label, amount, dot) ->
-                KeyValueRow(
-                    label = label,
-                    value = String.format(Locale.US, "$%.4f", amount),
-                    dotColor = dot,
-                    tabular = true
-                )
-                if (index < rows.lastIndex) {
-                    HorizontalDivider(thickness = 0.5.dp, color = Palette.Divider)
+                if (total - accounted > 0.00005) {
+                    rows.add("其他用量" to (total - accounted))
+                }
+                rows.forEachIndexed { index, (label, amount) ->
+                    KeyValueRow(
+                        label = label,
+                        value = String.format(Locale.US, "$%.4f", amount),
+                        monospaceValue = true
+                    )
+                    if (index < rows.lastIndex) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = Palette.Divider,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        )
+                    }
                 }
             }
         }
 
         Column(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+            modifier = Modifier.padding(horizontal = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             val rated = cost.optString("ratedUntil", "")
             if (rated.length >= 16) {
                 Text(
                     text = "计费截至 ${rated.substring(0, 16).replace('T', ' ')} UTC",
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     color = Palette.TextMuted
                 )
             }
             Text(
                 text = "用量费用为抵扣前金额，实际扣款以账单为准。",
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 color = Palette.TextMuted
             )
         }
+    }
+}
+
+@Composable
+private fun MetricCell(
+    label: String,
+    value: String,
+    valueColor: Color = Palette.Ink,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            color = Palette.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = value,
+            style = TextStyle(
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = valueColor,
+                letterSpacing = (-0.3).sp,
+                fontFeatureSettings = "tnum"
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -2012,172 +1932,149 @@ private fun ProfileView(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        BentoCard(padding = PaddingValues(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(Palette.AccentSoft)
-                        .border(0.75.dp, Palette.AccentBorder, RoundedCornerShape(13.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = initial,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Palette.Accent
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = name,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Palette.Ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = mail,
-                        fontSize = 11.5.sp,
-                        color = Palette.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = tier,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.8.sp,
-                    color = Palette.Accent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(Palette.AccentSoft)
-                        .border(0.75.dp, Palette.AccentBorder, RoundedCornerShape(7.dp))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
-        }
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            BentoKpiTile(
-                label = "当前空间",
-                value = orgName,
-                dotColor = Palette.Accent,
+            Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            )
-            BentoKpiTile(
-                label = "套餐等级",
-                value = tier,
-                dotColor = Palette.Emerald,
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(Palette.Ink),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = initial,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+            }
+            Spacer(modifier = Modifier.width(13.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = name,
+                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Palette.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = mail,
+                    fontSize = 12.5.sp,
+                    color = Palette.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = tier,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.7.sp,
+                color = Palette.Ink,
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Palette.Subtle)
+                    .border(1.dp, Palette.Border, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.5.dp, vertical = 3.5.dp)
             )
         }
 
-        BentoCard(padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "账号信息",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Palette.Ink
+                text = "账号与客户端",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = Palette.TextSecondary,
+                modifier = Modifier.padding(horizontal = 2.dp)
             )
-            Spacer(modifier = Modifier.height(8.dp))
-            HorizontalDivider(thickness = 0.75.dp, color = Palette.Divider)
-            KeyValueRow(label = "登录名", value = fieldText(me, "login", "—"))
-            HorizontalDivider(thickness = 0.5.dp, color = Palette.Divider)
-            KeyValueRow(label = "空间", value = orgName)
-            HorizontalDivider(thickness = 0.5.dp, color = Palette.Divider)
-            KeyValueRow(label = "客户端", value = "云盒管理 ${BuildConfig.VERSION_NAME}")
-            HorizontalDivider(thickness = 0.5.dp, color = Palette.Divider)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(36.dp)
-                    .clickable(enabled = !checkingUpdate, onClick = onCheckUpdate),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "检查更新",
-                    fontSize = 12.sp,
-                    color = Palette.TextSecondary,
-                    modifier = Modifier.weight(1f)
-                )
-                when {
-                    checkingUpdate -> {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
-                            strokeWidth = 1.6.dp,
-                            color = Palette.Accent
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "检查中",
-                            fontSize = 11.5.sp,
-                            color = Palette.TextMuted
-                        )
-                    }
-                    availableUpdate != null -> {
-                        Text(
-                            text = "发现 v${availableUpdate.version}  ›",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Palette.Accent,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Palette.AccentSoft)
-                                .padding(horizontal = 7.dp, vertical = 2.5.dp)
-                        )
-                    }
-                    updateChecked -> {
-                        Text(
-                            text = "已是最新  ›",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Palette.Emerald
-                        )
-                    }
-                    else -> {
-                        Text(
-                            text = "GitHub Releases  ›",
-                            fontSize = 11.5.sp,
-                            color = Palette.TextMuted
-                        )
+            SectionFrame {
+                KeyValueRow(label = "登录名", value = fieldText(me, "login", "—"))
+                HorizontalDivider(thickness = 0.5.dp, color = Palette.Divider, modifier = Modifier.padding(horizontal = 14.dp))
+                KeyValueRow(label = "当前空间", value = orgName)
+                HorizontalDivider(thickness = 0.5.dp, color = Palette.Divider, modifier = Modifier.padding(horizontal = 14.dp))
+                KeyValueRow(label = "客户端", value = "InstaBox ${BuildConfig.VERSION_NAME}")
+                HorizontalDivider(thickness = 0.5.dp, color = Palette.Divider, modifier = Modifier.padding(horizontal = 14.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clickable(enabled = !checkingUpdate, onClick = onCheckUpdate)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "检查更新",
+                        fontSize = 13.sp,
+                        color = Palette.TextBody,
+                        modifier = Modifier.weight(1f)
+                    )
+                    when {
+                        checkingUpdate -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 1.6.dp,
+                                color = Palette.Ink
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "检查中",
+                                fontSize = 12.sp,
+                                color = Palette.TextMuted
+                            )
+                        }
+                        availableUpdate != null -> {
+                            Text(
+                                text = "发现 v${availableUpdate.version}  ›",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Palette.Ink,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(Palette.Subtle)
+                                    .border(0.75.dp, Palette.Border, RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 7.5.dp, vertical = 2.5.dp)
+                            )
+                        }
+                        updateChecked -> {
+                            Text(
+                                text = "已是最新  ›",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Palette.Emerald
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = "GitHub Releases  ›",
+                                fontSize = 12.sp,
+                                color = Palette.TextMuted
+                            )
+                        }
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(2.dp))
         LogoutOutlineButton(onClick = onLogout)
 
         Text(
             text = "非官方客户端 · 登录凭据仅在本机加密保存",
-            fontSize = 10.5.sp,
+            fontSize = 11.sp,
             color = Palette.TextMuted,
             textAlign = TextAlign.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 4.dp)
+                .padding(bottom = 8.dp)
         )
     }
 }
@@ -2186,37 +2083,29 @@ private fun ProfileView(
 private fun KeyValueRow(
     label: String,
     value: String,
-    dotColor: Color? = null,
-    tabular: Boolean = false
+    monospaceValue: Boolean = false
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(33.dp),
+            .height(42.dp)
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (dotColor != null) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-        }
         Text(
             text = label,
-            fontSize = 12.sp,
+            fontSize = 13.sp,
             color = Palette.TextSecondary,
             modifier = Modifier.weight(1f)
         )
         Text(
             text = value,
             style = TextStyle(
-                fontSize = 12.sp,
+                fontSize = 13.sp,
+                fontFamily = if (monospaceValue) FontFamily.Monospace else FontFamily.Default,
                 fontWeight = FontWeight.Medium,
                 color = Palette.Ink,
-                fontFeatureSettings = if (tabular) "tnum" else null
+                fontFeatureSettings = if (monospaceValue) "tnum" else null
             ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -2230,15 +2119,15 @@ private fun LogoutOutlineButton(onClick: () -> Unit) {
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .height(40.dp),
-        shape = RoundedCornerShape(11.dp),
-        border = BorderStroke(1.dp, Palette.RedBorder),
+            .height(42.dp),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, Palette.Border),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = Palette.Surface,
             contentColor = Palette.Red
         )
     ) {
-        Text(text = "退出登录", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+        Text(text = "退出登录", fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -2255,11 +2144,11 @@ private fun IdlePickerDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Palette.Surface,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         title = {
             Text(
                 text = "空闲休眠 · ${machine.name}",
-                fontSize = 14.5.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Palette.Ink
             )
@@ -2277,9 +2166,9 @@ private fun IdlePickerDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (selected) Palette.AccentSoft else Color.Transparent)
+                            .background(if (selected) Palette.Subtle else Color.Transparent)
                             .clickable { onPicked(seconds) }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .padding(horizontal = 12.dp, vertical = 9.5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -2287,17 +2176,17 @@ private fun IdlePickerDialog(
                                 .size(13.dp)
                                 .clip(CircleShape)
                                 .border(
-                                    width = if (selected) 3.8.dp else 1.2.dp,
-                                    color = if (selected) Palette.Accent else Palette.BorderStrong,
+                                    width = if (selected) 4.dp else 1.2.dp,
+                                    color = if (selected) Palette.Ink else Palette.BorderStrong,
                                     shape = CircleShape
                                 )
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = label,
-                            fontSize = 12.5.sp,
+                            fontSize = 13.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (selected) Palette.Accent else Palette.Ink
+                            color = Palette.Ink
                         )
                     }
                 }
@@ -2306,7 +2195,7 @@ private fun IdlePickerDialog(
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(text = "取消", fontSize = 12.5.sp, color = Palette.TextSecondary)
+                Text(text = "取消", fontSize = 13.sp, color = Palette.TextSecondary)
             }
         }
     )
@@ -2321,11 +2210,11 @@ private fun ConfirmModal(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Palette.Surface,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         title = {
             Text(
                 text = state.title,
-                fontSize = 14.5.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Palette.Ink
             )
@@ -2333,14 +2222,14 @@ private fun ConfirmModal(
         text = {
             Text(
                 text = state.message,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 color = Palette.TextSecondary,
-                lineHeight = 18.sp
+                lineHeight = 19.sp
             )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(text = "取消", fontSize = 12.5.sp, color = Palette.TextSecondary)
+                Text(text = "取消", fontSize = 13.sp, color = Palette.TextSecondary)
             }
         },
         confirmButton = {
@@ -2352,9 +2241,9 @@ private fun ConfirmModal(
                     contentColor = Color.White
                 ),
                 elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                contentPadding = PaddingValues(horizontal = 15.dp, vertical = 6.dp)
             ) {
-                Text(text = state.confirmLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text(text = state.confirmLabel, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
             }
         }
     )
@@ -2378,7 +2267,7 @@ private fun UpdateModal(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Palette.Surface,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         title = {
             when (state) {
                 is UpdateDialogState.Available -> {
@@ -2390,18 +2279,23 @@ private fun UpdateModal(
                             color = Palette.Ink,
                             modifier = Modifier.weight(1f)
                         )
-                        StatusPill(
-                            label = "v${state.release.version}",
-                            textColor = Palette.Accent,
-                            bgColor = Palette.AccentSoft,
-                            showDot = false
+                        Text(
+                            text = "v${state.release.version}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Palette.Ink,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(Palette.Subtle)
+                                .border(0.75.dp, Palette.Border, RoundedCornerShape(5.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
                 }
                 is UpdateDialogState.Downloading -> {
                     Text(
                         text = "正在下载 v${state.release.version}",
-                        fontSize = 14.5.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Palette.Ink
                     )
@@ -2409,7 +2303,7 @@ private fun UpdateModal(
                 is UpdateDialogState.NeedPermission -> {
                     Text(
                         text = "需要安装权限",
-                        fontSize = 14.5.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Palette.Ink
                     )
@@ -2417,7 +2311,7 @@ private fun UpdateModal(
                 is UpdateDialogState.Error -> {
                     Text(
                         text = "更新失败",
-                        fontSize = 14.5.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Palette.Ink
                     )
@@ -2427,33 +2321,33 @@ private fun UpdateModal(
         text = {
             when (state) {
                 is UpdateDialogState.Available -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         val sizeText = formatFileSize(state.release.sizeBytes)
                         Text(
                             text = buildString {
                                 append("当前 v${BuildConfig.VERSION_NAME} → 最新 v${state.release.version}")
                                 if (sizeText.isNotEmpty()) append(" · $sizeText")
                             },
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             color = Palette.TextSecondary
                         )
                         if (state.release.notes.isNotEmpty()) {
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = Palette.MiniSurface,
-                                border = BorderStroke(0.75.dp, Palette.MiniBorder),
+                                shape = RoundedCornerShape(9.dp),
+                                color = Palette.Subtle,
+                                border = BorderStroke(0.75.dp, Palette.Border),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(max = 180.dp)
                             ) {
                                 Text(
                                     text = state.release.notes,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     color = Palette.TextBody,
-                                    lineHeight = 17.sp,
+                                    lineHeight = 18.sp,
                                     modifier = Modifier
                                         .verticalScroll(rememberScrollState())
-                                        .padding(10.dp)
+                                        .padding(11.dp)
                                 )
                             }
                         }
@@ -2467,16 +2361,16 @@ private fun UpdateModal(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(6.dp)
+                                .height(5.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(Palette.Inset)
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(ratio.coerceAtLeast(0.04f))
-                                    .height(6.dp)
+                                    .height(5.dp)
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(Palette.Accent)
+                                    .background(Palette.Ink)
                             )
                         }
                         val detail = if (state.total > 0L) {
@@ -2487,7 +2381,7 @@ private fun UpdateModal(
                         Text(
                             text = detail,
                             style = TextStyle(
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 color = Palette.TextSecondary,
                                 fontFeatureSettings = "tnum"
                             )
@@ -2497,17 +2391,17 @@ private fun UpdateModal(
                 is UpdateDialogState.NeedPermission -> {
                     Text(
                         text = "安装包已下载完成。请在系统设置中开启「允许来自此来源的应用」，返回后将自动继续安装。",
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         color = Palette.TextSecondary,
-                        lineHeight = 18.sp
+                        lineHeight = 19.sp
                     )
                 }
                 is UpdateDialogState.Error -> {
                     Text(
                         text = state.message,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         color = Palette.Red,
-                        lineHeight = 18.sp
+                        lineHeight = 19.sp
                     )
                 }
             }
@@ -2517,10 +2411,10 @@ private fun UpdateModal(
                 is UpdateDialogState.Available -> {
                     Row {
                         TextButton(onClick = { onOpenBrowser(state.release) }) {
-                            Text(text = "浏览器", fontSize = 12.sp, color = Palette.TextSecondary)
+                            Text(text = "浏览器", fontSize = 12.5.sp, color = Palette.TextSecondary)
                         }
                         TextButton(onClick = onDismiss) {
-                            Text(text = "稍后", fontSize = 12.sp, color = Palette.TextSecondary)
+                            Text(text = "稍后", fontSize = 12.5.sp, color = Palette.TextSecondary)
                         }
                     }
                 }
@@ -2536,7 +2430,7 @@ private fun UpdateModal(
                 }
                 is UpdateDialogState.Error -> {
                     TextButton(onClick = { onOpenBrowser(state.release) }) {
-                        Text(text = "浏览器下载", fontSize = 12.sp, color = Palette.TextSecondary)
+                        Text(text = "浏览器下载", fontSize = 12.5.sp, color = Palette.TextSecondary)
                     }
                 }
             }
@@ -2552,9 +2446,9 @@ private fun UpdateModal(
                             contentColor = Color.White
                         ),
                         elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 15.dp, vertical = 6.dp)
                     ) {
-                        Text(text = "立即更新", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(text = "立即更新", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                     }
                 }
                 is UpdateDialogState.Downloading -> {}
@@ -2567,9 +2461,9 @@ private fun UpdateModal(
                             contentColor = Color.White
                         ),
                         elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 15.dp, vertical = 6.dp)
                     ) {
-                        Text(text = "去开启权限", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(text = "去开启权限", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                     }
                 }
                 is UpdateDialogState.Error -> {
@@ -2581,9 +2475,9 @@ private fun UpdateModal(
                             contentColor = Color.White
                         ),
                         elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 15.dp, vertical = 6.dp)
                     ) {
-                        Text(text = "重试", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(text = "重试", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }

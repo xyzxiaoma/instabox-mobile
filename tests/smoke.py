@@ -1,5 +1,6 @@
 """Run on a disposable Android worker. Only the temporary copy connects to a loopback fixture."""
 import hashlib, json, re, shutil, subprocess, tempfile, threading, time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from xml.etree import ElementTree
@@ -15,6 +16,7 @@ def machine(i, name, state, automatic=False):
 main = machine(1, 'cloud-main','suspended', True)
 other = machine(2,'dev-02','stopped')
 changes = []
+monitor = []
 update_state = dict(checks=0, downloaded=False, advertise_new=False)
 auth_state = dict(polls=0)
 fake_apk = b'PK\x03\x04' + b'boxmanager-update-fixture' * 1024
@@ -29,23 +31,42 @@ class Fixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def do_GET(self):
+        if self.path.endswith('/metrics'):
+            monitor.append(self.path)
+            if self.path == '/v1/machines/m_2/metrics':
+                return self.reply(dict(metrics=[]))
+            assert self.path == '/v1/machines/m_1/metrics'
+            if len(monitor) == 3:
+                return self.reply(dict(error=dict(code='metrics_unavailable')), status=503)
+            now = datetime.now(timezone.utc)
+            samples = [dict(timestamp=(now-timedelta(seconds=30*(9-i))).isoformat(),
+                            cpuUsedPct=cpu, cpuCount=4, memUsed=mem*2**20,
+                            memTotal=8*2**30, diskTotal=40*2**30)
+                       for i,(cpu,mem) in enumerate(zip(
+                           [12,18,8,42,27,81,54,28,46,32.5],
+                           [2400,2600,2480,2640,2820,3500,3700,3290,3140,3072]))]
+            samples[-2].update(netInBytesPerSec=1310720, netOutBytesPerSec=24576,
+                               diskReadBytesPerSec=3145728, diskWriteBytesPerSec=0)
+            if main['state']=='running':
+                samples[-1]['diskUsed']=12*2**30
+            return self.reply(dict(metrics=samples))
         if self.path == '/releases/latest':
             update_state['checks'] += 1
             if not update_state['advertise_new']:
-                return self.reply(dict(tag_name='v1.4', name='云盒管理 1.4', body='', html_url=f'http://127.0.0.1:{port}/releases/tag/v1.4', assets=[]))
+                return self.reply(dict(tag_name='v1.5', name='InstaBox 1.5', body='', html_url=f'http://127.0.0.1:{port}/releases/tag/v1.5', assets=[]))
             return self.reply(dict(
                 tag_name='v9.9',
-                name='云盒管理 9.9 · Android',
+                name='InstaBox 9.9 · Android',
                 body='测试自动更新内容：修复细节并支持 GitHub Releases 增量升级。',
                 html_url=f'http://127.0.0.1:{port}/releases/tag/v9.9',
                 assets=[dict(
-                    name='BoxManager-9.9.apk',
+                    name='InstaBox-9.9.apk',
                     size=len(fake_apk),
                     digest='sha256:' + fake_sha256,
-                    browser_download_url=f'http://127.0.0.1:{port}/releases/download/v9.9/BoxManager-9.9.apk'
+                    browser_download_url=f'http://127.0.0.1:{port}/releases/download/v9.9/InstaBox-9.9.apk'
                 )]
             ))
-        if self.path == '/releases/download/v9.9/BoxManager-9.9.apk':
+        if self.path == '/releases/download/v9.9/InstaBox-9.9.apk':
             update_state['downloaded'] = True
             self.send_response(200)
             self.send_header('Content-Length', str(len(fake_apk)))
@@ -96,7 +117,7 @@ def find(title, tap=True):
     for _ in range(8):
         ui=screen()
         for item in ui.iter('node'):
-            if item.get('text','').strip()==title:
+            if title in (item.get('text','').strip(),item.get('content-desc','').strip()):
                 if tap:
                     x,y,X,Y=map(int,re.findall(r'\d+',item.get('bounds')))
                     adb('shell','input','tap',(x+X)//2,(y+Y)//2)
@@ -126,13 +147,13 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(['keytool','-genkeypair','-v','-keystore',str(signing/'release.p12'),
                         '-storetype','PKCS12','-storepass','smoketest','-keypass','smoketest',
                         '-alias','smoke','-keyalg','RSA','-keysize','2048','-validity','30',
-                        '-dname','CN=BoxManager Smoke'],check=True)
+                        '-dname','CN=InstaBox Smoke'],check=True)
         env['SIGNING_DIR']=str(signing)
     subprocess.run(['bash','build.sh'],cwd=work,env=env,check=True)
     adb('reverse',f'tcp:{port}',f'tcp:{port}')
     package='me.cloudmain.boxmanager'
     subprocess.run(['adb','uninstall',package],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    adb('install','--no-incremental','-r',work/'out/BoxManager.apk')
+    adb('install','--no-incremental','-r',work/'out/InstaBox.apk')
     adb('shell','pm','clear',package)
     def launch(): adb('shell','am','start','-W','-n',package+'/.MainActivity')
     launch()
@@ -142,7 +163,26 @@ with tempfile.TemporaryDirectory() as tmp:
     find('复制授权码',False)
     (root.parent/'auth-demo.png').write_bytes(adb('exec-out','screencap','-p'))
     find('唤醒',False)
+    find('cloud-main')
+    find('32.5%',False)
+    assert '历史采样' in adb('exec-out','cat','/sdcard/screen.xml').decode()
+    adb('shell','input','keyevent','BACK')
+    find('dev-02')
+    find('近 5 分钟暂无采样。查看详情不会唤醒服务器。',False)
+    find('返回服务器列表')
+    assert changes == [] and monitor == ['/v1/machines/m_1/metrics','/v1/machines/m_2/metrics']
+    find('唤醒')
+    find('暂停',False)
     (root.parent/'manager-demo.png').write_bytes(adb('exec-out','screencap','-p'))
+    find('cloud-main')
+    find('监控服务暂不可用，请稍后刷新',False)
+    find('刷新监控')
+    find('32.5%',False)
+    find('37.5%',False)
+    find('12.0 GiB / 40.0 GiB  ·  30.0%',False)
+    find('1.3 MiB/s  /  24.0 KiB/s',False)
+    (root.parent/'details-demo.png').write_bytes(adb('exec-out','screencap','-p'))
+    find('返回服务器列表')
     find('花费')
     find('$2.48',False)
     find('$9.52',False)
@@ -161,7 +201,6 @@ with tempfile.TemporaryDirectory() as tmp:
     find('取消')
     update_state['advertise_new'] = False
     find('云服务器')
-    find('唤醒')
     find('暂停')
     find('取消')
     assert changes==[('cloud-main','wake')]
@@ -183,4 +222,4 @@ with tempfile.TemporaryDirectory() as tmp:
     find('退出登录')
     find('退出')
     find('使用 InstaBox 登录',False)
-    print('PASS: pagination, wake, cancel, suspend, resume, idle, start, update, session, logout')
+    print('PASS: pagination, historical/empty/running metrics, back, wake, cancel, suspend, resume, idle, start, update, session, logout')

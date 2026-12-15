@@ -29,6 +29,7 @@ final class Api {
                 case "access_denied": return "授权已拒绝，请重新登录";
                 case "expired_token": return "授权码已过期，请重新登录";
                 case "machine_cooldown": return "机器处于冷却期，请稍后重试";
+                case "metrics_unavailable": return "监控服务暂不可用，请稍后刷新";
                 case "operation_conflict": return "机器正在执行其他操作，请稍后刷新";
                 case "spec_not_allowed": return "当前套餐不支持这个设置";
                 case "changed": return "机器状态已变化，请刷新后再操作";
@@ -50,7 +51,7 @@ final class Api {
             c.setReadTimeout(path.endsWith("/wake") ? 55000 : 20000);
             c.setRequestMethod(method);
             c.setRequestProperty("Accept", "application/json");
-            c.setRequestProperty("User-Agent", "BoxManager-Android/1.0");
+            c.setRequestProperty("User-Agent", "InstaBox-Android/" + BuildConfig.VERSION_NAME);
             if (token != null) c.setRequestProperty("Authorization", "Bearer " + token);
             if (!method.equals("GET")) c.setRequestProperty("Idempotency-Key", key);
             if (body != null) {
@@ -88,7 +89,7 @@ final class Api {
         session.save(auth("device/token", new JSONObject().put("deviceCode", device).put("providerChoice", true)));
     }
 
-    private JSONObject call(String method, String path, JSONObject body) throws Exception {
+    private synchronized JSONObject call(String method, String path, JSONObject body) throws Exception {
         JSONObject tokens = session.load();
         if (tokens == null) throw new Failure(401, "");
         String key = UUID.randomUUID().toString();
@@ -104,6 +105,16 @@ final class Api {
 
     JSONObject usage() throws Exception { return call("GET", "/usage", null); }
     JSONObject profile() throws Exception { return call("GET", "/me", null); }
+
+    Machine machine(Machine box) throws Exception {
+        Machine current = new Machine(call("GET", "/machines/" + box.id, null));
+        if (!current.id.equals(box.id)) throw new Failure(409, "changed");
+        return current;
+    }
+
+    JSONArray metrics(Machine box) throws Exception {
+        return call("GET", "/machines/" + box.id + "/metrics", null).getJSONArray("metrics");
+    }
 
     List<Machine> list() throws Exception {
         List<Machine> boxes = new ArrayList<>();
@@ -126,9 +137,9 @@ final class Api {
 
     void change(Machine box, String action, int seconds) throws Exception {
         String path = "/machines/" + box.id;
-        Machine current = new Machine(call("GET", path, null));
+        Machine current = machine(box);
         boolean idle = action.equals("idle");
-        if (!current.id.equals(box.id) || !current.name.equals(box.name) ||
+        if (!current.name.equals(box.name) ||
                 (idle ? !current.editable() || current.idle != box.idle :
                 action.isEmpty() || !action.equals(current.action()))) throw new Failure(409, "changed");
         if (idle) {
